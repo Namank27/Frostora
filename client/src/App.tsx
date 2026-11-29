@@ -4184,6 +4184,14 @@ export function App() {
   const [listFilter, setListFilter] = useState("");
   const [showListSearch, setShowListSearch] = useState(false);
   const [listMenuOpen, setListMenuOpen] = useState(false);
+  // Collection-page sort (playlists + albums). "default" is the
+  // order the tracks arrived in: insertion order for the user's
+  // own playlists — which IS date-added order, since position is
+  // assigned on insert — album order for albums. Date options only
+  // appear for the user's own playlists: albums have no per-track
+  // added date.
+  type CollectionSort = "default" | "titleAsc" | "titleDesc" | "addedAsc" | "addedDesc";
+  const [collectionSort, setCollectionSort] = useState<CollectionSort>("default");
   const [isDesktop, setIsDesktop] = useState(
     typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches,
   );
@@ -6687,6 +6695,7 @@ export function App() {
     setListFilter("");
     setShowListSearch(false);
     setListMenuOpen(false);
+    setCollectionSort("default");
   }, [openCard?.id]);
 
   // Scroll-to-top on navigation: opening a playlist / album
@@ -6744,6 +6753,29 @@ export function App() {
     if (!q) return ts;
     return ts.filter((t) => `${t.title} ${t.artist}`.toLowerCase().includes(q));
   };
+
+  // Sorted view of the open collection's tracks, for the sort menu
+  // in More. Sorting is client-side on the loaded list: no server
+  // change, and the same sorted list feeds the rows AND playback
+  // (playAt / shuffle), so tapping a song plays the list in the
+  // order shown. Date-added == insertion order for the user's own
+  // playlists (position is assigned on insert, so the returned
+  // order is oldest-first); newest-first is just the reverse.
+  const sortedCollectionTracks = useMemo(() => {
+    const tracks = collection.data?.tracks ?? [];
+    if (collectionSort === "default" || collectionSort === "addedAsc") return tracks;
+    if (collectionSort === "addedDesc") return [...tracks].reverse();
+    const byTitle = [...tracks].sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
+    return collectionSort === "titleAsc" ? byTitle : byTitle.reverse();
+  }, [collection.data?.tracks, collectionSort]);
+
+  const collectionSortOptions: { id: CollectionSort; label: string; show: boolean }[] = [
+    { id: "default", label: "Playlist order", show: true },
+    { id: "titleAsc", label: "Title A–Z", show: true },
+    { id: "titleDesc", label: "Title Z–A", show: true },
+    { id: "addedAsc", label: "Date added: oldest first", show: openIsUserPlaylist },
+    { id: "addedDesc", label: "Date added: newest first", show: openIsUserPlaylist },
+  ];
 
   // Playlist-page heart: adds every not-yet-liked song in the list
   // to Liked Songs (real likes, one mutation per song).
@@ -7467,7 +7499,7 @@ export function App() {
                       type="button"
                       onClick={() => {
                         setListMenuOpen(false);
-                        if (collection.data) playShuffled(collection.data.tracks);
+                        if (collection.data) playShuffled(sortedCollectionTracks);
                       }}
                       className="rounded-xl px-4 py-2 text-left text-[13.5px] text-[var(--text)] hover:bg-white/[0.06]"
                     >
@@ -7483,6 +7515,27 @@ export function App() {
                     >
                       Add all to Liked Songs
                     </button>
+                    <div className="mx-2 my-1 border-t border-white/[0.08]" />
+                    <p className="px-4 pt-1 pb-0.5 text-[11px] tracking-[0.14em] text-[var(--dim)] uppercase">Sort by</p>
+                    {collectionSortOptions
+                      .filter((o) => o.show)
+                      .map((o) => (
+                        <button
+                          key={o.id}
+                          type="button"
+                          onClick={() => {
+                            setCollectionSort(o.id);
+                            setListMenuOpen(false);
+                          }}
+                          aria-pressed={collectionSort === o.id}
+                          className="flex items-center gap-2 rounded-xl px-4 py-2 text-left text-[13.5px] text-[var(--text)] hover:bg-white/[0.06]"
+                        >
+                          <span className="w-4 flex-none text-[var(--accent)]">
+                            {collectionSort === o.id && <Icon d={P.check} size={15} />}
+                          </span>
+                          {o.label}
+                        </button>
+                      ))}
                     {!openIsUserPlaylist && (
                       <a
                         href={
@@ -7517,7 +7570,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      const tracks = collection.data.tracks;
+                      const tracks = sortedCollectionTracks;
                       if (current && tracks.some((t) => t.videoId === current.videoId)) togglePlayPause();
                       else playAt(tracks, 0);
                     }}
@@ -7585,7 +7638,7 @@ export function App() {
                       playing={!!(current && collection.data.tracks.some((t) => t.videoId === current.videoId) && playing)}
                       onClick={() => {
                         if (current && collection.data.tracks.some((t) => t.videoId === current.videoId)) togglePlayPause();
-                        else playAt(collection.data.tracks, 0);
+                        else playAt(sortedCollectionTracks, 0);
                       }}
                     />
                     {!openIsUserPlaylist && (
@@ -7629,7 +7682,7 @@ export function App() {
                     )}
                     <button
                       type="button"
-                      onClick={() => playShuffled(collection.data.tracks)}
+                      onClick={() => playShuffled(sortedCollectionTracks)}
                       aria-label={`Shuffle play ${collection.data.title || openCard.title}`}
                       className="glass-soft flex h-11 flex-1 items-center justify-center gap-2 rounded-full text-[13.5px] text-[var(--text)] transition-transform duration-150 active:scale-[0.96]"
                     >
@@ -7693,7 +7746,7 @@ export function App() {
               )}
               {collection.isSuccess && collection.data.tracks.length > 0 && (
                 <div className="stagger mt-5 space-y-2">
-                  {filterTracks(collection.data.tracks).map((t) => (
+                  {filterTracks(sortedCollectionTracks).map((t) => (
                     <TrackRow
                       key={t.videoId}
                       track={t}
@@ -7701,7 +7754,7 @@ export function App() {
                       isCurrent={current?.videoId === t.videoId}
                       isPlaying={playing}
                       isLiked={likedSet.has(t.videoId)}
-                      list={collection.data.tracks}
+                      list={sortedCollectionTracks}
                       onPlayTrack={onListPlay}
                       onToggleLikeTrack={onToggleLike}
                       onPlayNextTrack={onPlayNext}
@@ -7709,7 +7762,7 @@ export function App() {
                       onAddToPlaylistTrack={onAddToPlaylist}
                     />
                   ))}
-                  {listFilter.trim() && filterTracks(collection.data.tracks).length === 0 && (
+                  {listFilter.trim() && filterTracks(sortedCollectionTracks).length === 0 && (
                     <p className="pt-6 text-center text-sm text-[var(--dim)]">No songs here match “{listFilter}”.</p>
                   )}
                 </div>
