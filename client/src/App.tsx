@@ -7494,7 +7494,7 @@ export function App() {
                   </button>
                 </div>
                 {listMenuOpen && (
-                  <div className="glass spatial-float rise absolute top-[calc(100%+8px)] right-2 z-20 flex flex-col gap-1 rounded-2xl p-2">
+                  <div className="glass glass-menu spatial-float rise absolute top-[calc(100%+8px)] right-2 z-20 flex flex-col gap-1 rounded-2xl p-2">
                     <button
                       type="button"
                       onClick={() => {

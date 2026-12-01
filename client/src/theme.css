@@ -98,6 +98,16 @@
     0 10px 24px rgba(0, 0, 0, 0.34);
 }
 
+/* More-menu glass: the same frosted material as .glass, but the
+   panel itself is 60% opaque dark. .glass alone leans on its
+   backdrop blur and lets bright album art bleed straight through
+   the menu, so the text fights with the cover behind it. The dark
+   base sits under the gradient sheen, so the frosted look stays
+   and the text reads. */
+.glass.glass-menu {
+  background-color: rgba(10, 10, 12, 0.6);
+}
+
 /* About-page Feedback pill morph: the pill's width/height are set
    inline per state (pill / input / thanks) and glide between them
    on one interruptible transition; the swapped-in content fades in
