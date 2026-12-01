@@ -584,7 +584,7 @@ function MetalFallbackButton({
         <span
           className="play-rim-glow"
           aria-hidden="true"
-          style={{ width: diameter + 12, height: diameter + 12 }}
+          style={{ width: diameter + 18, height: diameter + 18 }}
         />
         <button
           type="button"
