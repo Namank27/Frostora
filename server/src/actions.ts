@@ -98,6 +98,129 @@ function imageBytesMatchMime(bytes: Buffer, mimeType: string): boolean {
   return false;
 }
 
+/* Pinterest wallpaper links: a pin link is a web PAGE, not an
+   image, so storing it as an <img> source shows nothing (the
+   silent failure behind "applying a wallpaper isn't working").
+   When the pasted link is Pinterest (pin.it short links
+   included), the server resolves the pin's og:image and stores
+   the picture itself as an owned blob, exactly like an upload.
+   Fetches are allowlisted to Pinterest domains hop by hop — the
+   server never fetches an arbitrary user-supplied address. */
+function isPinterestHost(hostname: string): boolean {
+  return hostname === "pin.it" || /(^|\.)pinterest\.[a-z]{2,}(\.[a-z]{2})?$/.test(hostname);
+}
+
+async function resolvePinterestImage(pageUrl: string): Promise<string | null> {
+  let current = pageUrl;
+  for (let hop = 0; hop < 5; hop++) {
+    let host: string;
+    try {
+      host = new URL(current).hostname;
+    } catch {
+      return null;
+    }
+    if (!isPinterestHost(host)) return null;
+    let res: Response;
+    try {
+      res = await fetch(current, {
+        redirect: "manual",
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch {
+      return null;
+    }
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      if (!loc) return null;
+      try {
+        current = new URL(loc, current).toString();
+      } catch {
+        return null;
+      }
+      continue;
+    }
+    if (!res.ok) return null;
+    // og:image lives in the head; cap the read so a huge page
+    // can't stream unbounded into memory.
+    const html = (await res.text()).slice(0, 600_000);
+    for (const tag of html.match(/<meta[^>]+>/gi) ?? []) {
+      if (!/(?:property|name)=["']og:image["']/.test(tag)) continue;
+      const m = tag.match(/content=["']([^"']+)["']/i);
+      if (m?.[1]) return m[1].replace(/&amp;/g, "&");
+    }
+    return null;
+  }
+  return null;
+}
+
+async function downloadPinterestImage(
+  imageUrl: string,
+): Promise<{ bytes: Buffer; mimeType: string } | null> {
+  // Prefer the original-resolution file when Pinterest has one;
+  // the og:image version (usually 736x) is the fallback.
+  const candidates = [imageUrl.replace(/\/\d+x\//, "/originals/"), imageUrl].filter(
+    (u, i, a) => a.indexOf(u) === i,
+  );
+  for (const candidate of candidates) {
+    let host: string;
+    try {
+      host = new URL(candidate).hostname;
+    } catch {
+      continue;
+    }
+    if (!/(^|\.)pinimg\.com$/.test(host)) continue;
+    try {
+      const res = await fetch(candidate, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!res.ok) continue;
+      const mimeType = (res.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "";
+      if (!["image/jpeg", "image/png", "image/webp"].includes(mimeType)) continue;
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (bytes.length === 0 || bytes.length > 8_000_000) continue;
+      if (!imageBytesMatchMime(bytes, mimeType)) continue;
+      return { bytes, mimeType };
+    } catch {
+      /* try the next candidate */
+    }
+  }
+  return null;
+}
+
+/* One wallpaper choice per device: either a pasted image link or
+   an owned blob (device upload, or a Pinterest picture the server
+   fetched). Setting one clears the other. */
+async function saveWallpaperChoice(
+  ctx: ActionContext,
+  choice: { url: string | null; blobKey: string | null },
+): Promise<void> {
+  const db = ctx.db;
+  const rows = await db.select().from(schema.profile).where(eq(schema.profile.deviceId, ctx.deviceId));
+  if (rows.length === 0) {
+    await db.insert(schema.profile).values({
+      deviceId: ctx.deviceId,
+      displayName: "user",
+      bio: "",
+      wallpaperUrl: choice.url,
+      wallpaperBlobKey: choice.blobKey,
+    });
+  } else {
+    await db
+      .update(schema.profile)
+      .set({ wallpaperUrl: choice.url, wallpaperBlobKey: choice.blobKey, updatedAt: new Date() })
+      .where(eq(schema.profile.deviceId, ctx.deviceId));
+  }
+  ctx.invalidateQueries();
+}
+
 /* The 11 songs seeded in the very first version of this app (Blinding
    Lights, Levitating, Shape of You, Perfect, As It Was, Believer, Stay,
    Espresso, Flowers, Tum Hi Ho, Kesariya) and the 4 playlists built from
@@ -1616,6 +1739,7 @@ function collectStations(
   const carouselHeader = asObj(obj["musicCarouselShelfBasicHeaderRenderer"]);
   const shelfHeader = asObj(obj["musicShelfBasicHeaderRenderer"]);
   const gridHeader = asObj(obj["musicGridRenderer"]);
+  const plainGrid = asObj(obj["gridRenderer"]);
   const header = carouselHeader ?? shelfHeader;
   if (header) {
     const t = headerText(header["title"]).trim();
@@ -1623,6 +1747,15 @@ function collectStations(
   } else if (gridHeader) {
     const gh = asObj(gridHeader["header"]);
     const ghInner = gh ? asObj(gh["musicShelfBasicHeaderRenderer"]) : null;
+    if (ghInner) {
+      const t = headerText(ghInner["title"]).trim();
+      if (t) current = t;
+    }
+  } else if (plainGrid) {
+    // The moods page shelves are plain gridRenderers whose header
+    // is a gridHeaderRenderer ("Moods & moments", "Genres").
+    const gh = asObj(plainGrid["header"]);
+    const ghInner = gh ? asObj(gh["gridHeaderRenderer"]) : null;
     if (ghInner) {
       const t = headerText(ghInner["title"]).trim();
       if (t) current = t;
@@ -4095,34 +4228,62 @@ export const Actions = {
 
   getRadioStations: {
     description:
-      "Returns the Radio tab's station grid: YouTube Music's own moods & genres categories for India (Chill, Commute, Workout, Bhojpuri, Ghazal/sufi, …), grouped by shelf in YouTube Music's order, each station carrying its cover art (or solid colour) and the browseId + params of its category page for getStationCategory. Live from YouTube Music; an error string means the grid could not be loaded and the client shows a retry.",
+      "Returns the Radio tab's station grid: YouTube Music's own moods & genres categories for India (Chill, Commute, Workout, Bhojpuri, Ghazal/sufi, …), grouped by shelf in YouTube Music's order, each station carrying cover art borrowed from its category page's first playlist (the web client's buttons carry only a solid colour, kept as fallback) and the browseId + params of its category page for getStationCategory. Live from YouTube Music, cached for hours; an error string means the grid could not be loaded and the client shows a retry.",
     request: z.object({}),
     response: radioStationsResponse,
     async handler(_args: any, _ctx: ActionContext): Promise<z.infer<typeof radioStationsResponse>> {
       try {
-        const data = await innertubeBrowse("FEmusic_moods_and_genres");
-        const found: { section: string; station: RadioStation }[] = [];
-        collectStations(data, "", found);
-        // Group by shelf in YouTube Music's own order. A category
-        // can repeat across shelves — keep the first home it
-        // appears in; same title with different params is a
-        // different station and survives.
-        const seen = new Set<string>();
-        const sections: { title: string; stations: RadioStation[] }[] = [];
-        const byTitle = new Map<string, { title: string; stations: RadioStation[] }>();
-        for (const { section, station } of found) {
-          const key = `${station.title}|${station.params}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const title = section || "Stations";
-          let bucket = byTitle.get(title);
-          if (!bucket) {
-            bucket = { title, stations: [] };
-            byTitle.set(title, bucket);
-            sections.push(bucket);
+        // The composed grid (with tile art) is cached for hours:
+        // stations and their covers change rarely, and enriching
+        // the art costs one category browse per station.
+        const sections = await cached("radioStations", 6 * 60 * 60 * 1000, async () => {
+          const data = await innertubeBrowse("FEmusic_moods_and_genres");
+          const found: { section: string; station: RadioStation }[] = [];
+          collectStations(data, "", found);
+          // Group by shelf in YouTube Music's own order. A
+          // category can repeat across shelves — keep the first
+          // home it appears in; same title with different params
+          // is a different station and survives.
+          const seen = new Set<string>();
+          const grouped: { title: string; stations: RadioStation[] }[] = [];
+          const byTitle = new Map<string, { title: string; stations: RadioStation[] }>();
+          for (const { section, station } of found) {
+            const key = `${station.title}|${station.params}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const title = section || "Stations for You";
+            let bucket = byTitle.get(title);
+            if (!bucket) {
+              bucket = { title, stations: [] };
+              byTitle.set(title, bucket);
+              grouped.push(bucket);
+            }
+            bucket.stations.push(station);
           }
-          bucket.stations.push(station);
-        }
+          // Tile art: the web client's category buttons carry a
+          // solid colour, not the cover photos the app shows. The
+          // category page's first playlist cover is the same art
+          // family, so borrow it as the tile cover (colour stays
+          // as the fallback when a category fetch fails). Batched
+          // so forty stations don't burst upstream at once.
+          const needArt = grouped.flatMap((s) => s.stations).filter((st) => !st.thumbnail);
+          for (let i = 0; i < needArt.length; i += 8) {
+            await Promise.all(
+              needArt.slice(i, i + 8).map(async (station) => {
+                try {
+                  const page = await innertubeBrowseParams(station.browseId, station.params);
+                  const feed: FeedSections = { songs: [], cards: [] };
+                  collectFeed(page, "", feed);
+                  const cover = feed.cards.find((c) => c.card.thumbnail)?.card.thumbnail;
+                  if (cover) station.thumbnail = cover;
+                } catch {
+                  /* colour tile it is */
+                }
+              }),
+            );
+          }
+          return grouped;
+        });
         if (sections.length === 0) {
           return { sections: [], error: "No stations came back from YouTube Music right now." };
         }
@@ -4152,6 +4313,10 @@ export const Actions = {
           if (seenCards.has(card.id)) continue;
           seenCards.add(card.id);
           collections.push(card);
+          // A category page can list hundreds of playlists across
+          // its shelves; the first sixty are plenty to pick from
+          // and keep the grid light on the phone.
+          if (collections.length >= 60) break;
         }
         const tracks = dedupeTracks(feed.songs.map((s) => s.track)).slice(0, 50);
         if (collections.length === 0 && tracks.length === 0) {
@@ -4393,7 +4558,7 @@ export const Actions = {
 
   setWallpaperUrl: {
     description:
-      "Sets the app wallpaper from an image link the user pasted. Clears any uploaded wallpaper image.",
+      "Sets the app wallpaper from a link the user pasted: a direct image link is stored as-is; a Pinterest pin link (pin.it included) is resolved server-side to the pin's picture, which is stored as an owned blob like an upload. Clears any previous wallpaper choice.",
     request: z.object({
       url: z
         .string()
@@ -4416,19 +4581,22 @@ export const Actions = {
     }),
     response: okResponse,
     async handler(args: any, ctx: ActionContext): Promise<z.infer<typeof okResponse>> {
-      const db = ctx.db;
-      const rows = await db.select().from(schema.profile).where(eq(schema.profile.deviceId, ctx.deviceId));
-      if (rows.length === 0) {
-        await db
-          .insert(schema.profile)
-          .values({ deviceId: ctx.deviceId, displayName: "user", bio: "", wallpaperUrl: args.url, wallpaperBlobKey: null });
-      } else {
-        await db
-          .update(schema.profile)
-          .set({ wallpaperUrl: args.url, wallpaperBlobKey: null, updatedAt: new Date() })
-          .where(eq(schema.profile.deviceId, ctx.deviceId));
+      // A Pinterest link is a page, not a picture: fetch the
+      // pin's image and store the picture itself.
+      if (isPinterestHost(new URL(args.url).hostname)) {
+        const imageUrl = await resolvePinterestImage(args.url);
+        const image = imageUrl ? await downloadPinterestImage(imageUrl) : null;
+        if (!image) {
+          throw new Error(
+            "Couldn't get the picture from that Pinterest link. Open the pin, save the photo to your phone, and upload it here instead.",
+          );
+        }
+        const key = `wallpaper/${ctx.deviceId}/image`;
+        await ctx.blobs.put(key, image.bytes, image.mimeType);
+        await saveWallpaperChoice(ctx, { url: null, blobKey: key });
+        return { ok: true as const };
       }
-      ctx.invalidateQueries();
+      await saveWallpaperChoice(ctx, { url: args.url, blobKey: null });
       return { ok: true as const };
     },
   },
@@ -4448,19 +4616,7 @@ export const Actions = {
       }
       const key = `wallpaper/${ctx.deviceId}/image`;
       await ctx.blobs.put(key, bytes, args.mimeType);
-      const db = ctx.db;
-      const rows = await db.select().from(schema.profile).where(eq(schema.profile.deviceId, ctx.deviceId));
-      if (rows.length === 0) {
-        await db
-          .insert(schema.profile)
-          .values({ deviceId: ctx.deviceId, displayName: "user", bio: "", wallpaperUrl: null, wallpaperBlobKey: key });
-      } else {
-        await db
-          .update(schema.profile)
-          .set({ wallpaperUrl: null, wallpaperBlobKey: key, updatedAt: new Date() })
-          .where(eq(schema.profile.deviceId, ctx.deviceId));
-      }
-      ctx.invalidateQueries();
+      await saveWallpaperChoice(ctx, { url: null, blobKey: key });
       return { wallpaperUrl: await ctx.blobs.getUrl(key) };
     },
   },

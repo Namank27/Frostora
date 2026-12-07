@@ -1812,10 +1812,14 @@ function SpeedDial({
    it — the living-room shots in the reference screenshots. */
 
 function AppBackground({ wallpaperUrl }: { wallpaperUrl: string | null }) {
-  if (wallpaperUrl) {
+  // A stored link can die later (host removed it, started
+  // blocking hotlinks): fall back to the default background
+  // instead of a black screen.
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  if (wallpaperUrl && wallpaperUrl !== failedUrl) {
     return (
       <div className="wallpaper-bg" aria-hidden="true">
-        <img src={wallpaperUrl} alt="" />
+        <img src={wallpaperUrl} alt="" onError={() => setFailedUrl(wallpaperUrl)} />
       </div>
     );
   }
@@ -3549,10 +3553,40 @@ function WallpaperSettings({
     setBusy(true);
     setError(null);
     try {
+      // Prove the link actually loads as a picture before saving
+      // it. A page link (an Instagram post, a wallpaper-site page)
+      // or a hotlink-blocked image saves "successfully" but
+      // renders as nothing — the silent failure behind "applying
+      // a wallpaper isn't working". Pinterest links are the one
+      // exception: the server resolves the pin's picture itself.
+      const host = new URL(u).hostname;
+      const isPinterest = host === "pin.it" || /(^|\.)pinterest\.[a-z.]+$/.test(host);
+      if (!isPinterest) {
+        await new Promise<void>((resolve, reject) => {
+          const img = new Image();
+          const timer = window.setTimeout(() => reject(new Error("timeout")), 12000);
+          img.onload = () => {
+            window.clearTimeout(timer);
+            resolve();
+          };
+          img.onerror = () => {
+            window.clearTimeout(timer);
+            reject(new Error("not-an-image"));
+          };
+          img.src = u;
+        });
+      }
       await onApplyUrl(u);
       setUrlInput("");
-    } catch {
-      setError("That link couldn't be saved. Check it and try again.");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "";
+      setError(
+        msg === "not-an-image" || msg === "timeout"
+          ? "That link didn't load as a picture. It needs to be a direct image link (usually ending in .jpg or .png), or a Pinterest pin link — other page links won't work. Or upload the photo from this device instead."
+          : msg && !msg.startsWith("Frostora API error")
+            ? msg
+            : "That link couldn't be saved. Check it and try again.",
+      );
     } finally {
       setBusy(false);
     }
@@ -3563,7 +3597,7 @@ function WallpaperSettings({
       <h2 className="text-[24px] font-bold text-white">Wallpaper</h2>
       <p className="mt-1 max-w-[440px] text-[13.5px] leading-relaxed text-[var(--dim)]">
         The picture behind the frosted panels — on the Album, Playlist and Library pages. Use one of your own: paste an
-        image link, or upload a photo from this device.
+        image link (Pinterest pin links work too), or upload a photo from this device.
       </p>
 
       {currentUrl ? (
@@ -4836,7 +4870,7 @@ export function App() {
 
   const playerRef = useRef<YTPlayer | null>(null);
   const playerReadyRef = useRef(false);
-  const pendingRef = useRef<{ videoId: string; autoplay: boolean } | null>(null);
+  const pendingRef = useRef<{ videoId: string; autoplay: boolean; startSeconds?: number } | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   // Latest volume, mirrored into a ref so the player's onReady (which
   // fires once, asynchronously) applies the level the user actually
@@ -5260,8 +5294,21 @@ export function App() {
                 if (pending) {
                   pendingRef.current = null;
                   try {
-                    if (pending.autoplay) playerRef.current?.loadVideoById(pending.videoId);
-                    else playerRef.current?.cueVideoById(pending.videoId);
+                    // startSeconds carries the restored session's
+                    // position (cue, never autoplay, on reopen).
+                    if (pending.autoplay) {
+                      playerRef.current?.loadVideoById(
+                        pending.startSeconds
+                          ? { videoId: pending.videoId, startSeconds: pending.startSeconds }
+                          : pending.videoId,
+                      );
+                    } else {
+                      playerRef.current?.cueVideoById(
+                        pending.startSeconds
+                          ? { videoId: pending.videoId, startSeconds: pending.startSeconds }
+                          : pending.videoId,
+                      );
+                    }
                   } catch {
                     /* a fresh tap will re-issue the load */
                   }
@@ -6844,6 +6891,119 @@ export function App() {
     },
     [stationStartingId, startStation],
   );
+
+  /* ----- Last session restore -----
+     Reopening the app shows the last played song in the player
+     bar, paused where it left off, with its queue (and station,
+     if it was one) intact — tap play and it resumes. The session
+     is saved to localStorage on every queue/index/station change,
+     every few seconds while playing (position freshness), and
+     when the app is backgrounded or closed. */
+  const sessionReadyRef = useRef(false);
+  const saveSession = useCallback(() => {
+    if (!sessionReadyRef.current) return;
+    try {
+      const { queue: q, qIndex: i } = stateRef.current;
+      if (q.length === 0) {
+        localStorage.removeItem("frostora-last-session");
+        return;
+      }
+      // Cap what is stored: a long station queue keeps a window
+      // around the playing song, not hundreds of tracks.
+      const from = Math.max(0, i - 20);
+      const windowed = q.slice(from, i + 80);
+      localStorage.setItem(
+        "frostora-last-session",
+        JSON.stringify({
+          queue: windowed,
+          qIndex: i - from,
+          stationName: stationRef.current,
+          positionSec: Math.floor(progressRef.current.t),
+        }),
+      );
+    } catch {
+      /* storage full/blocked — restore just won't happen */
+    }
+  }, []);
+
+  useEffect(() => {
+    // Restore once, on mount, before any save can run.
+    try {
+      const raw = localStorage.getItem("frostora-last-session");
+      if (raw && stateRef.current.queue.length === 0) {
+        const saved = JSON.parse(raw) as {
+          queue?: Track[];
+          qIndex?: number;
+          stationName?: string | null;
+          positionSec?: number;
+        };
+        const q = Array.isArray(saved.queue)
+          ? saved.queue.filter((t) => t && typeof t.videoId === "string" && t.videoId)
+          : [];
+        const idx =
+          typeof saved.qIndex === "number" && saved.qIndex >= 0 && saved.qIndex < q.length
+            ? saved.qIndex
+            : 0;
+        const track = q[idx];
+        if (track) {
+          const durParts = (track.duration ?? "").split(":").map(Number);
+          const durSec =
+            durParts.length === 2 && durParts.every(Number.isFinite)
+              ? (durParts[0] as number) * 60 + (durParts[1] as number)
+              : 0;
+          let pos = typeof saved.positionSec === "number" ? saved.positionSec : 0;
+          // Basically finished last time: start the song over.
+          if (durSec > 0 && pos > durSec - 5) pos = 0;
+          if (pos < 0) pos = 0;
+          setQueue(q);
+          setQIndex(idx);
+          if (saved.stationName) {
+            stationRef.current = saved.stationName;
+            setStationName(saved.stationName);
+          }
+          setPlaying(false);
+          setProgress({ t: pos, d: durSec });
+          // Cue (never autoplay) at the saved position; onReady
+          // consumes this if the player is still loading.
+          if (playerReadyRef.current && playerRef.current) {
+            try {
+              playerRef.current.cueVideoById({ videoId: track.videoId, startSeconds: pos });
+            } catch {
+              pendingRef.current = { videoId: track.videoId, autoplay: false, startSeconds: pos };
+            }
+          } else {
+            pendingRef.current = { videoId: track.videoId, autoplay: false, startSeconds: pos };
+          }
+        }
+      }
+    } catch {
+      /* a corrupt saved session is simply ignored */
+    }
+    sessionReadyRef.current = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    saveSession();
+  }, [queue, qIndex, stationName, saveSession]);
+
+  useEffect(() => {
+    if (!playing) return;
+    const id = window.setInterval(saveSession, 5000);
+    return () => window.clearInterval(id);
+  }, [playing, saveSession]);
+
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") saveSession();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", saveSession);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", saveSession);
+    };
+  }, [saveSession]);
 
   // Listening history: every track that becomes "now playing" is
   // recorded once server-side, whatever path started it (row tap,
