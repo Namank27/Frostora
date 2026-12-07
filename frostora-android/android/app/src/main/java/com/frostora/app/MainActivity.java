@@ -39,4 +39,25 @@ public class MainActivity extends BridgeActivity {
                     NOTIFICATION_PERMISSION_REQUEST);
         }
     }
+
+    /* v1.0.4: keep the WebView's audio alive when the app is
+     * minimised or the screen locks.
+     *
+     * Why this is needed: the v1.0.1 foreground service keeps the
+     * process alive, but the music still stopped the INSTANT the app
+     * was minimised (reported 22 Nov 20:26 IST). The WebView's media
+     * pipeline is paused with the Activity even though Capacitor
+     * itself never pauses the WebView (KeepRunning defaults true).
+     * Re-resuming the WebView right after the pause — only while a
+     * track is actually playing — is the standard WebView-music-app
+     * workaround: the foreground service holds the process, and the
+     * resumed WebView keeps the YouTube audio decoding. When nothing
+     * is playing we do NOT resume it, so a paused app stays cheap. */
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (this.bridge != null && MediaPlaybackService.isPlaying()) {
+            this.bridge.getWebView().onResume();
+        }
+    }
 }

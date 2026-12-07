@@ -90,6 +90,13 @@ public class MediaPlaybackService extends Service {
         if (svc != null) svc.applyMetadataAndNotification();
     }
 
+    /** Whether a track is currently playing (v1.0.4). MainActivity
+     * uses this in onPause() to decide whether the WebView must be
+     * kept alive while the app is minimised. */
+    public static boolean isPlaying() {
+        return pendingPlaying;
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -153,6 +160,7 @@ public class MediaPlaybackService extends Service {
 
     @Override
     public void onDestroy() {
+        stopForeground(true);
         if (session != null) {
             session.setActive(false);
             session.release();
@@ -160,6 +168,23 @@ public class MediaPlaybackService extends Service {
         }
         runningInstance = null;
         super.onDestroy();
+    }
+
+    /* v1.0.4 batch: stop when the user swipes the app away.
+     *
+     * A foreground service is deliberately NOT killed when its app
+     * is swiped out of recents — that is why the "Now playing"
+     * notification stayed behind after Naman left the app properly
+     * (22 Nov 21:39 IST), still showing the playing state even
+     * though the WebView was gone and no song was playing. Nothing
+     * ever told the service to stop. onTaskRemoved fires exactly
+     * when the user removes the app from recents, so the service
+     * stops itself there. Minimising does NOT trigger this — the
+     * service keeps playing in the background as intended. */
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        stopForeground(true);
+        stopSelf();
     }
 
     @Nullable
