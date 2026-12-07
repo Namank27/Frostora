@@ -120,6 +120,31 @@ function Icon({ d, size = 20, filled = false }: { d: string; size?: number; fill
   );
 }
 
+/* Radio station CD covers: Naman's own Pinterest picks, one jewel
+   case per station, shipped as static assets. A station without a
+   pick yet falls back to the cover the server borrows from its
+   first playlist, then to its solid colour. */
+const RADIO_COVERS: Record<string, string> = {
+  Chill: "/radio-covers/chill.jpg",
+  Christmas: "/radio-covers/christmas.jpg",
+  Commute: "/radio-covers/commute.jpg",
+  Energize: "/radio-covers/energize.jpg",
+  "Feel good": "/radio-covers/feel-good.jpg",
+  Focus: "/radio-covers/focus.jpg",
+  Gaming: "/radio-covers/gaming.jpg",
+  Party: "/radio-covers/party.jpg",
+  Romance: "/radio-covers/romance.jpg",
+  Sad: "/radio-covers/sad.jpg",
+  Sleep: "/radio-covers/sleep.jpg",
+  Workout: "/radio-covers/workout.jpg",
+  African: "/radio-covers/african.jpg",
+  Arabic: "/radio-covers/arabic.jpg",
+  Blues: "/radio-covers/blues.jpg",
+  "Bollywood & Indian": "/radio-covers/bollywood-indian.jpg",
+  Brazilian: "/radio-covers/brazilian.jpg",
+  "K-Pop": "/radio-covers/k-pop.jpg",
+};
+
 const P = {
   play: "M8 5.5v13l11-6.5z",
   next: "M6 5.5v13l8.5-6.5zM18 5v14",
@@ -8591,11 +8616,12 @@ export function App() {
                               : "linear-gradient(150deg, #64839f, #31465c)",
                           }}
                         >
-                          {station.thumbnail && (
+                          {(RADIO_COVERS[station.title] ?? station.thumbnail) && (
                             <img
-                              src={station.thumbnail}
+                              src={RADIO_COVERS[station.title] ?? station.thumbnail}
                               alt=""
                               loading="lazy"
+                              decoding="async"
                               className="absolute inset-0 h-full w-full object-cover"
                             />
                           )}
