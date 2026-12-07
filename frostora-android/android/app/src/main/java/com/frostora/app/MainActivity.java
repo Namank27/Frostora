@@ -54,7 +54,7 @@ public class MainActivity extends BridgeActivity {
      * resumed WebView keeps the YouTube audio decoding. When nothing
      * is playing we do NOT resume it, so a paused app stays cheap. */
     @Override
-    protected void onPause() {
+    public void onPause() {
         super.onPause();
         if (getBridge() != null && MediaPlaybackService.isPlaying()) {
             ((android.webkit.WebView) getBridge().getWebView()).onResume();
