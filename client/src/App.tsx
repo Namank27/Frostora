@@ -22,6 +22,7 @@ import { LiquidMetalButton } from "./shaders/liquid-metal-button/LiquidMetalButt
 import frostoraIcon from "./assets/frostora-icon.webp";
 
 type Track = ApiResponse<typeof api, "searchMusic">["results"][number];
+type RadioStation = ApiResponse<typeof api, "getRadioStations">["sections"][number]["stations"][number];
 
 /* ---------------- YouTube IFrame player plumbing ---------------- */
 
@@ -151,6 +152,7 @@ const P = {
     "M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M20 9V5.5A1.5 1.5 0 0 0 18.5 4H15M4 15v3.5A1.5 1.5 0 0 0 5.5 20H9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15",
   image: "M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 16l4.5-4.5 3 3L16 10l4 4M9 9h.01",
   home: "M4.5 11L12 4.5 19.5 11M6.5 9.5V19a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V9.5",
+  broadcast: "M12 12h.01M8.6 15.4a4.8 4.8 0 0 1 0-6.8M15.4 8.6a4.8 4.8 0 0 1 0 6.8M5.9 18.1a8.6 8.6 0 0 1 0-12.2M18.1 5.9a8.6 8.6 0 0 1 0 12.2",
   library: "M9 18.3V6.2L19 4.2v11.6M9 18.3a2.8 2.8 0 1 1-2-2.5M19 15.8a2.8 2.8 0 1 1-2-2.5M4.5 4.5v15",
   person: "M12 11a3.75 3.75 0 1 0 0-7.5A3.75 3.75 0 0 0 12 11zM5.5 19.5c1.1-3 3.6-4.4 6.5-4.4s5.4 1.4 6.5 4.4",
   gear: "M12 14.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6zM12 3.5v2.4M12 18.1v2.4M3.5 12h2.4M18.1 12h2.4M6 6l1.7 1.7M16.3 16.3L18 18M18 6l-1.7 1.7M7.7 16.3L6 18",
@@ -4133,7 +4135,7 @@ function VoiceSearchSheet({
 
 /* ---------------- App ---------------- */
 
-type Tab = "home" | "search" | "liked" | "profile" | "glass" | "about";
+type Tab = "home" | "search" | "radio" | "liked" | "profile" | "glass" | "about";
 
 export function App() {
   const queryClient = useQueryClient();
@@ -4384,6 +4386,16 @@ export function App() {
   /* ----- playback state ----- */
   const [queue, setQueue] = useState<Track[]>([]);
   const [qIndex, setQIndex] = useState(0);
+  // Radio station mode: the name of the endless station currently
+  // playing (Flow / an artist radio / a station playlist), or null
+  // for ordinary playback. The ref mirrors the state for the
+  // playback paths that run outside render (playAt, the extension
+  // effect); startingStationRef tells playAt "this new list IS the
+  // station, don't clear the flag".
+  const [stationName, setStationName] = useState<string | null>(null);
+  const stationRef = useRef<string | null>(null);
+  const startingStationRef = useRef(false);
+  const stationSeqRef = useRef(0);
   const [playing, setPlaying] = useState(false);
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState<0 | 1 | 2>(0);
@@ -5060,6 +5072,14 @@ export function App() {
     // restores it. (Taps inside the current queue pass the queue
     // itself and never re-shuffle it.)
     if (list !== stateRef.current.queue) {
+      // A new list ends any endless Radio station — unless this
+      // very call is the station starting (startStation sets the
+      // flag around its playAt). Taps inside the station's own
+      // queue pass the queue itself and keep the station alive.
+      if (!startingStationRef.current) {
+        stationRef.current = null;
+        setStationName(null);
+      }
       if (stateRef.current.shuffle && list.length > 1) {
         preShuffleRef.current = [...list];
         playList = [...list.slice(0, index + 1), ...shuffleArr(list.slice(index + 1))];
@@ -6671,6 +6691,160 @@ export function App() {
     return () => window.clearTimeout(id);
   }, [addSimilarNote]);
 
+  /* ----- Radio tab: endless stations -----
+     A station is a queue with a promise: it never runs out. Flow,
+     Start-a-station and station playlists all begin through
+     startStation, which flags the queue as a station; the effect
+     below watches the tail and appends more similar songs well
+     before the end is reached. Playing anything else clears the
+     flag in playAt. */
+  const startStation = useCallback((name: string, tracks: Track[], index = 0) => {
+    if (tracks.length === 0) return;
+    stationSeqRef.current += 1;
+    stationRef.current = name;
+    setStationName(name);
+    startingStationRef.current = true;
+    playAtRef.current(tracks, index);
+    startingStationRef.current = false;
+  }, []);
+
+  // Endless tail: when three or fewer songs remain after the one
+  // playing, fetch ten more similar to the queue's last song and
+  // append them (the server excludes everything already queued;
+  // the client dedupes once more against the live queue). A
+  // cooldown keeps a failing fetch from hammering the server —
+  // three songs is minutes of music, so there is time to retry.
+  const extendingStationRef = useRef(false);
+  const lastExtendAtRef = useRef(0);
+  useEffect(() => {
+    if (!stationRef.current || extendingStationRef.current) return;
+    if (queue.length === 0 || queue.length - 1 - qIndex > 3) return;
+    const now = Date.now();
+    if (now - lastExtendAtRef.current < 20000) return;
+    const seed = queue[queue.length - 1];
+    if (!seed) return;
+    const seq = stationSeqRef.current;
+    extendingStationRef.current = true;
+    lastExtendAtRef.current = now;
+    void api
+      .getMoreSimilarSongs({ track: seed, queue })
+      .then((res) => {
+        if (stationSeqRef.current !== seq || !stationRef.current) return;
+        setQueue((prev) => {
+          const existing = new Set(prev.map((t) => t.videoId));
+          const fresh = res.tracks.filter((t) => !existing.has(t.videoId));
+          return fresh.length > 0 ? [...prev, ...fresh] : prev;
+        });
+      })
+      .catch(() => {
+        /* offline or upstream hiccup — the cooldown retries */
+      })
+      .finally(() => {
+        extendingStationRef.current = false;
+      });
+  }, [queue, qIndex]);
+
+  const [radioCategory, setRadioCategory] = useState<RadioStation | null>(null);
+  const [stationSearchInput, setStationSearchInput] = useState("");
+  const [stationSearchQuery, setStationSearchQuery] = useState("");
+  const [flowStarting, setFlowStarting] = useState(false);
+  const [stationStartingId, setStationStartingId] = useState<string | null>(null);
+  const [radioNote, setRadioNote] = useState<string | null>(null);
+
+  const radioStations = useQuery({
+    queryKey: ["radioStations"],
+    queryFn: () => api.getRadioStations({}),
+    enabled: tab === "radio",
+    staleTime: 30 * 60 * 1000,
+  });
+  const stationCategory = useQuery({
+    queryKey: ["stationCategory", radioCategory?.params ?? ""],
+    queryFn: () =>
+      api.getStationCategory({
+        browseId: radioCategory?.browseId ?? "",
+        params: radioCategory?.params ?? "",
+      }),
+    enabled: tab === "radio" && !!radioCategory,
+    staleTime: 30 * 60 * 1000,
+  });
+  const stationSearch = useQuery({
+    queryKey: ["stationSearch", stationSearchQuery],
+    queryFn: () => api.searchMusic({ query: stationSearchQuery }),
+    enabled: tab === "radio" && stationSearchQuery.trim().length > 0,
+  });
+  // Same 450ms settle as the Search tab before a query fires.
+  useEffect(() => {
+    if (tab !== "radio") return;
+    const q = stationSearchInput.trim();
+    if (q === stationSearchQuery) return;
+    const id = window.setTimeout(() => setStationSearchQuery(q), 450);
+    return () => window.clearTimeout(id);
+  }, [stationSearchInput, stationSearchQuery, tab]);
+
+  const startFlow = useCallback(async () => {
+    if (flowStarting) return;
+    setFlowStarting(true);
+    setRadioNote(null);
+    try {
+      const res = await api.getFlowQueue({});
+      if (res.tracks.length === 0) {
+        setRadioNote("Flow couldn't find anything to play right now — try again in a bit.");
+        return;
+      }
+      startStation("Flow", res.tracks);
+    } catch {
+      setRadioNote("Couldn't start Flow — check your connection and try again.");
+    } finally {
+      setFlowStarting(false);
+    }
+  }, [flowStarting, startStation]);
+
+  // Start a station from a searched song: the song plays at once,
+  // similar songs fill in behind it, and the endless tail takes
+  // over from there.
+  const startStationFromSong = useCallback(
+    (track: Track) => {
+      const artist = track.artist.split(",")[0]?.trim();
+      startStation(artist ? `${artist} Radio` : `${track.title} Radio`, [track]);
+      const seq = stationSeqRef.current;
+      void api
+        .getSimilarQueue({ track })
+        .then((res) => {
+          if (stationSeqRef.current !== seq || !stationRef.current) return;
+          setQueue((prev) => {
+            const existing = new Set(prev.map((t) => t.videoId));
+            const fresh = res.tracks.filter((t) => !existing.has(t.videoId));
+            return fresh.length > 0 ? [...prev, ...fresh] : prev;
+          });
+        })
+        .catch(() => {
+          /* the endless tail will fill the queue */
+        });
+    },
+    [startStation],
+  );
+
+  const startStationFromCard = useCallback(
+    async (card: MusicCard) => {
+      if (stationStartingId) return;
+      setStationStartingId(card.id);
+      setRadioNote(null);
+      try {
+        const res = await api.getCollection({ browseId: card.id });
+        if (res.tracks.length === 0) {
+          setRadioNote(res.error ?? "That station came back empty right now.");
+          return;
+        }
+        startStation(card.title, res.tracks);
+      } catch {
+        setRadioNote("Couldn't start that station — check your connection and try again.");
+      } finally {
+        setStationStartingId(null);
+      }
+    },
+    [stationStartingId, startStation],
+  );
+
   // Listening history: every track that becomes "now playing" is
   // recorded once server-side, whatever path started it (row tap,
   // next/prev, shuffle, play all). Feeds homepage recommendations.
@@ -6880,6 +7054,13 @@ export function App() {
     { label: "Commute", query: "drive songs" },
     { label: "Workout", query: "workout music" },
   ];
+
+  // Phone tab bar order (liquid glass, style A): Radio centre.
+  // -1 hides the sliding pill (a collection is open, or a
+  // non-bar tab like About is showing).
+  const phoneTabIndex = openCard
+    ? -1
+    : ["home", "search", "radio", "liked", "profile"].indexOf(tab);
 
   return (
     <div className="spatial-scene min-h-screen text-[var(--text)]">
@@ -7997,6 +8178,283 @@ export function App() {
           </section>
         )}
 
+        {tab === "radio" && !openCard && (
+          <section className="rise pt-5" aria-label="Radio">
+            {radioCategory ? (
+              <>
+                {/* ----- station category: its playlists ----- */}
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setRadioCategory(null)}
+                    aria-label="Back to all stations"
+                    className="glass-soft flex h-10 w-10 flex-none items-center justify-center rounded-full text-white transition-transform duration-150 active:scale-[0.94]"
+                  >
+                    <Icon d={P.back} size={18} />
+                  </button>
+                  <div className="min-w-0">
+                    <h2 className="truncate text-[24px] leading-tight font-bold">{radioCategory.title}</h2>
+                    <p className="text-[12.5px] text-[var(--dim)]">Pick a playlist — it plays as an endless station</p>
+                  </div>
+                </div>
+                {radioNote && (
+                  <p className="pt-3 text-[13px] text-[#e9e9ed]" role="status" aria-live="polite">
+                    {radioNote}
+                  </p>
+                )}
+                {stationCategory.isPending && (
+                  <p className="pt-8 text-center text-[13.5px] text-[var(--dim)]">Loading {radioCategory.title}…</p>
+                )}
+                {!stationCategory.isPending &&
+                  (stationCategory.isError || stationCategory.data?.error) && (
+                    <div className="pt-8 text-center">
+                      <p className="text-[13.5px] text-[var(--dim)]">
+                        {stationCategory.data?.error ?? "Couldn't load this station — check your connection and try again."}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void stationCategory.refetch()}
+                        className="glass-soft mt-4 rounded-full px-5 py-2 text-[12px] tracking-[0.14em] text-white uppercase transition-transform duration-150 active:scale-[0.97]"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+                {stationCategory.data && stationCategory.data.collections.length > 0 && (
+                  <div className="stagger grid grid-cols-2 gap-3 pt-5 sm:grid-cols-3">
+                    {stationCategory.data.collections.map((card) => (
+                      <button
+                        key={card.id}
+                        type="button"
+                        onClick={() => void startStationFromCard(card)}
+                        disabled={stationStartingId !== null}
+                        aria-label={`Play ${card.title} as an endless station`}
+                        aria-busy={stationStartingId === card.id}
+                        className="group text-left transition-transform duration-150 active:scale-[0.98] disabled:opacity-70"
+                      >
+                        <span className="relative block aspect-square overflow-hidden rounded-[18px] bg-white/[0.06]">
+                          {card.thumbnail && (
+                            <img
+                              src={card.thumbnail}
+                              alt=""
+                              loading="lazy"
+                              className="absolute inset-0 h-full w-full object-cover"
+                            />
+                          )}
+                          <span className="absolute right-2.5 bottom-2.5 flex h-9 w-9 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm">
+                            <Icon d={P.play} size={15} filled />
+                          </span>
+                          {stationStartingId === card.id && (
+                            <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-[12px] font-medium text-white">
+                              Starting…
+                            </span>
+                          )}
+                        </span>
+                        <span className="mt-2 line-clamp-2 block text-[13.5px] leading-snug font-semibold">{card.title}</span>
+                        {card.subtitle && (
+                          <span className="mt-0.5 line-clamp-1 block text-[12px] text-[var(--dim)]">{card.subtitle}</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {stationCategory.data &&
+                  stationCategory.data.collections.length === 0 &&
+                  stationCategory.data.tracks.length > 0 && (
+                    <div className="stagger space-y-0.5 pt-4">
+                      {stationCategory.data.tracks.map((t, i) => (
+                        <TrackRow
+                          key={t.videoId}
+                          track={t}
+                          isCurrent={current?.videoId === t.videoId}
+                          isPlaying={playing}
+                          isLiked={likedSet.has(t.videoId)}
+                          list={stationCategory.data.tracks}
+                          onPlayTrack={() =>
+                            startStation(radioCategory.title, stationCategory.data.tracks, i)
+                          }
+                          onToggleLikeTrack={onToggleLike}
+                          onPlayNextTrack={onPlayNext}
+                          onAddToQueueTrack={onAddToQueue}
+                          onAddToPlaylistTrack={onAddToPlaylist}
+                        />
+                      ))}
+                    </div>
+                  )}
+              </>
+            ) : (
+              <>
+                <h2 className="text-[31px] leading-tight font-extrabold tracking-tight">Radio</h2>
+
+                {/* ----- Flow ----- */}
+                <button
+                  type="button"
+                  onClick={() => void startFlow()}
+                  disabled={flowStarting}
+                  aria-label="Play Flow — endless music picked for you"
+                  aria-busy={flowStarting}
+                  className="relative mt-4 block min-h-[158px] w-full overflow-hidden rounded-[24px] text-left transition-transform duration-150 active:scale-[0.99] disabled:opacity-80"
+                  style={{
+                    background:
+                      "linear-gradient(135deg, #e6eef6 0%, #aec6db 38%, #64839f 72%, #31465c 100%)",
+                  }}
+                >
+                  <span className="absolute top-3 right-14 text-white/25" aria-hidden="true">
+                    <Icon d={P.note} size={104} />
+                  </span>
+                  <span className="absolute top-3 right-3 flex h-10 w-10 items-center justify-center rounded-full bg-black/35 text-white backdrop-blur-sm">
+                    <Icon d={P.play} size={16} filled />
+                  </span>
+                  <span className="absolute bottom-4 left-4 text-white [text-shadow:0_1px_8px_rgba(0,0,0,0.35)]">
+                    <span className="block text-[10px] font-bold tracking-[0.22em] opacity-80">FROSTORA RADIO</span>
+                    <span className="block text-[27px] leading-tight font-extrabold">Flow</span>
+                    <span className="block text-[12.5px] opacity-90">
+                      {flowStarting ? "Starting your Flow…" : "Endless music picked for you"}
+                    </span>
+                  </span>
+                  {stationName === "Flow" && (
+                    <span className="absolute right-3 bottom-3 rounded-full bg-black/35 px-2.5 py-1 text-[10.5px] font-semibold text-white backdrop-blur-sm">
+                      {playing ? "Playing now" : "Paused"}
+                    </span>
+                  )}
+                </button>
+                {radioNote && (
+                  <p className="pt-3 text-[13px] text-[#e9e9ed]" role="status" aria-live="polite">
+                    {radioNote}
+                  </p>
+                )}
+
+                {/* ----- Start a station ----- */}
+                <h3 className="pt-6 text-[19px] font-bold">Start a station</h3>
+                <p className="pt-0.5 text-[12.5px] text-[var(--dim)]">
+                  Search a song or artist — the station keeps playing similar songs, endlessly.
+                </p>
+                <div className="metal-flat mt-3 flex items-center gap-2 rounded-full border border-white/10 px-4">
+                  <span className="text-[var(--dim)]">
+                    <Icon d={P.search} size={17} />
+                  </span>
+                  <label className="sr-only" htmlFor="station-search">
+                    Search for a song or artist to start a station
+                  </label>
+                  <input
+                    id="station-search"
+                    type="search"
+                    placeholder="Search for an artist, song or album"
+                    value={stationSearchInput}
+                    onChange={(e) => setStationSearchInput(e.target.value)}
+                    {...FIELDS.searchMusic.query}
+                    className="w-full bg-transparent py-2.5 text-[15px] text-[var(--text)] outline-none placeholder:text-[var(--dim)]"
+                  />
+                  {stationSearchInput && (
+                    <button
+                      type="button"
+                      aria-label="Clear station search"
+                      onClick={() => {
+                        setStationSearchInput("");
+                        setStationSearchQuery("");
+                      }}
+                      className="text-[var(--dim)]"
+                    >
+                      <Icon d={P.x} size={16} />
+                    </button>
+                  )}
+                </div>
+                {stationSearchQuery.trim() !== "" && stationSearch.isPending && (
+                  <p className="pt-4 text-[13px] text-[var(--dim)]">Searching…</p>
+                )}
+                {stationSearchQuery.trim() !== "" &&
+                  stationSearch.isSuccess &&
+                  stationSearch.data.results.length === 0 && (
+                    <p className="pt-4 text-[13px] text-[var(--dim)]">
+                      No songs found for “{stationSearchQuery}”.
+                    </p>
+                  )}
+                {stationSearch.isSuccess && stationSearch.data.results.length > 0 && (
+                  <div className="stagger space-y-0.5 pt-3">
+                    {stationSearch.data.results.slice(0, 8).map((t) => (
+                      <TrackRow
+                        key={t.videoId}
+                        track={t}
+                        isCurrent={current?.videoId === t.videoId}
+                        isPlaying={playing}
+                        isLiked={likedSet.has(t.videoId)}
+                        list={stationSearch.data.results}
+                        onPlayTrack={(track) => {
+                          if (current?.videoId === track.videoId) togglePlayPause();
+                          else startStationFromSong(track);
+                        }}
+                        onToggleLikeTrack={onToggleLike}
+                        onPlayNextTrack={onPlayNext}
+                        onAddToQueueTrack={onAddToQueue}
+                        onAddToPlaylistTrack={onAddToPlaylist}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {/* ----- Stations for You ----- */}
+                {radioStations.isPending && (
+                  <p className="pt-8 text-center text-[13.5px] text-[var(--dim)]">Loading stations…</p>
+                )}
+                {!radioStations.isPending &&
+                  (radioStations.isError || radioStations.data?.error) && (
+                    <div className="pt-8 text-center">
+                      <p className="text-[13.5px] text-[var(--dim)]">
+                        {radioStations.data?.error ?? "Couldn't load stations — check your connection and try again."}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void radioStations.refetch()}
+                        className="glass-soft mt-4 rounded-full px-5 py-2 text-[12px] tracking-[0.14em] text-white uppercase transition-transform duration-150 active:scale-[0.97]"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+                {radioStations.data?.sections.map((section) => (
+                  <div key={section.title}>
+                    <h3 className="pt-6 text-[19px] font-bold">{section.title}</h3>
+                    <div className="stagger grid grid-cols-4 gap-2 pt-3">
+                      {section.stations.map((station) => (
+                        <button
+                          key={`${station.title}|${station.params}`}
+                          type="button"
+                          onClick={() => {
+                            setRadioNote(null);
+                            setRadioCategory(station);
+                          }}
+                          aria-label={`Open the ${station.title} station`}
+                          className="relative aspect-square overflow-hidden rounded-[14px] text-left transition-transform duration-150 active:scale-[0.96]"
+                          style={{
+                            background: station.color
+                              ? `linear-gradient(150deg, ${station.color}, rgba(10,10,12,0.55))`
+                              : "linear-gradient(150deg, #64839f, #31465c)",
+                          }}
+                        >
+                          {station.thumbnail && (
+                            <img
+                              src={station.thumbnail}
+                              alt=""
+                              loading="lazy"
+                              className="absolute inset-0 h-full w-full object-cover"
+                            />
+                          )}
+                          <span
+                            className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/65 to-transparent px-2 pt-5 pb-1.5 text-[11.5px] leading-tight font-bold text-white"
+                            aria-hidden="true"
+                          >
+                            {station.title}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
+          </section>
+        )}
+
         {tab === "liked" && !openCard && (
           <section className="rise pt-4" aria-label="Library">
             <div className="vision-panel rounded-[28px] p-4 sm:p-6">
@@ -8636,62 +9094,65 @@ export function App() {
         </button>
       )}
 
-      {/* ----- floating bottom nav (Echo-style pill) ----- */}
+      {/* ----- iOS liquid glass tab bar (style A) -----
+          Five tabs in a floating glass capsule — Home, Search,
+          Radio (centre), Library, Profile — with the selected
+          tab's brighter glass pill gliding between them. Tapping
+          Radio while inside a station category pops back to the
+          station list, iOS-style. Voice search lives on the
+          Search page. */}
       {!expanded && (
         <nav
           className="fixed inset-x-0 bottom-0 z-40 px-4 pb-[max(env(safe-area-inset-bottom),10px)] lg:hidden"
           aria-label="Main navigation"
         >
-          <div className="glass spatial-float-nav mx-auto flex max-w-md items-center justify-between rounded-full px-2 py-1.5">
-            <button
-              type="button"
-              aria-current={tab === "home" && !openCard ? "page" : undefined}
-              aria-label="Home"
-              onClick={() => {
-                setTab("home");
-                
-                setOpenCard(null);
+          <div className="liquid-bar relative mx-auto flex max-w-md items-stretch rounded-full p-1.5">
+            <span
+              aria-hidden="true"
+              className="liquid-bar-pill absolute top-1.5 bottom-1.5 left-1.5 rounded-full"
+              style={{
+                width: "calc((100% - 12px) / 5)",
+                transform: `translateX(${Math.max(phoneTabIndex, 0) * 100}%)`,
+                opacity: phoneTabIndex >= 0 ? 1 : 0,
               }}
-              className={`flex items-center gap-2 rounded-full px-4 py-2 transition-colors ${tab === "home" && !openCard ? "bg-white/12 text-white" : "text-[var(--dim)]"}`}
-            >
-              <Icon d={P.home} size={20} />
-              <span className="text-[12.5px] font-medium">Home</span>
-            </button>
-            <button
-              type="button"
-              aria-label="Voice search — tap and say a song"
-              onClick={startVoiceSearch}
-              className="flex h-10 w-10 items-center justify-center rounded-full text-[var(--dim)] transition-colors hover:text-white"
-            >
-              <Icon d={P.lyrics} size={20} />
-            </button>
-            <button
-              type="button"
-              aria-current={tab === "liked" && !openCard ? "page" : undefined}
-              aria-label={likedTracks.length > 0 ? `Library — ${likedTracks.length} liked songs` : "Library"}
-              onClick={() => {
-                setTab("liked");
-                
-                setOpenCard(null);
-              }}
-              className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${tab === "liked" && !openCard ? "bg-white/12 text-white" : "text-[var(--dim)]"}`}
-            >
-              <Icon d={P.library} size={20} />
-            </button>
-            <button
-              type="button"
-              aria-current={tab === "search" && !openCard ? "page" : undefined}
-              aria-label="Search — double-tap to open the search bar"
-              onClick={() => {
-                setTab("search");
-
-                setOpenCard(null);
-              }}
-              onDoubleClick={openSearchAndFocus}
-              className={`flex h-11 w-11 touch-manipulation items-center justify-center rounded-full transition-colors ${tab === "search" && !openCard ? "bg-white/12 text-white" : "metal-flat border border-white/12 text-[var(--text)]"}`}
-            >
-              <Icon d={P.search} size={20} />
-            </button>
+            />
+            {(
+              [
+                { key: "home", label: "Home", icon: P.home },
+                { key: "search", label: "Search", icon: P.search },
+                { key: "radio", label: "Radio", icon: P.broadcast },
+                { key: "liked", label: "Library", icon: P.library },
+                { key: "profile", label: "Profile", icon: P.person },
+              ] as const
+            ).map((t) => {
+              const active = tab === t.key && !openCard;
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  aria-label={
+                    t.key === "liked" && likedTracks.length > 0
+                      ? `Library — ${likedTracks.length} liked songs`
+                      : t.key === "search"
+                        ? "Search — double-tap to open the search bar"
+                        : t.label
+                  }
+                  onClick={() => {
+                    if (t.key === "radio" && tab === "radio") setRadioCategory(null);
+                    setTab(t.key);
+                    setOpenCard(null);
+                  }}
+                  onDoubleClick={t.key === "search" ? openSearchAndFocus : undefined}
+                  className={`relative z-10 flex flex-1 touch-manipulation flex-col items-center gap-0.5 rounded-full px-1 py-1.5 transition-[color,transform] duration-200 active:scale-[0.96] ${active ? "text-white" : "text-[var(--dim)]"}`}
+                >
+                  <Icon d={t.icon} size={20} />
+                  <span className={`text-[10px] leading-none ${active ? "font-bold" : "font-medium"}`}>
+                    {t.label}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </nav>
       )}
@@ -8702,7 +9163,7 @@ export function App() {
           open the full player), then lyrics, queue and volume. The
           seek position rides as a thin line under the inset capsule. */}
       {current && !expanded && (
-        <div className={`fixed inset-x-0 z-40 px-3 lg:left-[328px] ${desktopPanelOpen ? "lg:right-[380px]" : "lg:right-3"}`} style={{ bottom: "calc(76px + env(safe-area-inset-bottom))" }}>
+        <div className={`fixed inset-x-0 z-40 px-3 lg:left-[328px] ${desktopPanelOpen ? "lg:right-[380px]" : "lg:right-3"}`} style={{ bottom: "calc(84px + env(safe-area-inset-bottom))" }}>
           <div className="pill-player relative mx-auto flex max-w-3xl items-center gap-1.5 py-2 pr-3 pl-2.5 sm:gap-2.5">
             <button
               type="button"
@@ -9076,7 +9537,8 @@ export function App() {
               <div className="glass rise mt-4 flex-none rounded-[28px] p-2">
                 <div className="flex flex-wrap items-center gap-2 px-2 pt-1 pb-2">
                   <p className="text-[11px] tracking-[0.24em] text-white/55 uppercase tabular-nums">
-                    Queue{queue.length > 1 ? ` · ${queue.length - qIndex - 1} up next` : ""}
+                    {stationName ? `Radio · ${stationName} · endless` : "Queue"}
+                    {queue.length > 1 ? ` · ${queue.length - qIndex - 1} up next` : ""}
                   </p>
                   <ShinyButton
                     onClick={() => void addMoreSimilarSongs()}

@@ -108,6 +108,30 @@ export interface Card {
   thumbnail: string;
 }
 
+export interface RadioStation {
+  title: string;
+  browseId: string;
+  params: string;
+  thumbnail: string;
+  color: string;
+}
+
+export interface RadioStationsResponse {
+  sections: { title: string; stations: RadioStation[] }[];
+  error: string | null;
+}
+
+export interface StationCategoryResponse {
+  collections: Card[];
+  tracks: Track[];
+  error: string | null;
+}
+
+export interface FlowQueueResponse {
+  tracks: Track[];
+  basis: string | null;
+}
+
 export interface HomeFeedResponse {
   source: "live" | "fallback";
   trending: Track[];
@@ -256,6 +280,12 @@ export interface Actions {
     track: TrackInput;
     queue: TrackInput[];
   }) => Promise<SimilarResponse>;
+  getRadioStations: (args: Record<string, never>) => Promise<RadioStationsResponse>;
+  getStationCategory: (args: {
+    browseId: string;
+    params: string;
+  }) => Promise<StationCategoryResponse>;
+  getFlowQueue: (args: Record<string, never>) => Promise<FlowQueueResponse>;
   getProfile: (args: Record<string, never>) => Promise<ProfileResponse>;
   updateProfile: (args: { displayName: string; bio: string }) => Promise<OkResponse>;
   setAvatar: (args: {

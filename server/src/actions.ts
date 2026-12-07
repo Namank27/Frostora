@@ -1348,6 +1348,30 @@ async function innertubeBrowseLive(browseId: string): Promise<unknown> {
   return res.json();
 }
 
+/* Browse with params (Radio): the moods & genres category pages
+   are addressed by a browseId PLUS an opaque params token carried
+   in each category button's click command — the same browse call
+   with `params` added to the body. Cached like plain browse: the
+   category playlist shelves change slowly. */
+async function innertubeBrowseParams(browseId: string, params: string): Promise<unknown> {
+  return cached(`browse:${browseId}:${params}`, FEED_TTL_MS, async () => {
+    const res = await fetchUpstream(
+      `https://music.youtube.com/youtubei/v1/browse?key=${INNERTUBE_KEY}&prettyPrint=false`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+        },
+        body: JSON.stringify({ context: INNERTUBE_CTX, browseId, params }),
+      },
+    );
+    if (!res.ok) throw new Error(`YouTube Music browse failed (HTTP ${res.status})`);
+    return res.json();
+  });
+}
+
 /* Playlist pagination (v1.0.1): a YouTube Music playlist browse
    returns only the first page (~100 tracks) plus a
    continuationItemRenderer holding a token for the next page.
@@ -1522,6 +1546,94 @@ function collectFeed(node: unknown, section: string, out: FeedSections): void {
     if (track) out.songs.push({ section: current, track });
   }
   for (const v of Object.values(obj)) collectFeed(v, current, out);
+}
+
+/* ---------------- Radio stations (moods & genres) ----------------
+   The Radio tab's station grid is YouTube Music's own moods &
+   genres page (FEmusic_moods_and_genres, India-localised by the
+   IN context): shelves of category buttons (Chill, Workout,
+   Bhojpuri, Ghazal/sufi, …), each carrying the browseId + params
+   of its category page plus cover art or a solid colour. Parsing
+   is defensive — the button renderer has carried its art in
+   different fields across client versions — and grouping follows
+   the shelf headers exactly as the home feed collector does. */
+
+interface RadioStation {
+  title: string;
+  browseId: string;
+  params: string;
+  thumbnail: string;
+  color: string;
+}
+
+function stationThumbnail(item: Json): string {
+  // Newer payloads: backgroundImage.thumbnails. Older ones ride
+  // the standard thumbnailRenderer shape bestThumbnail already
+  // understands. Either way the biggest image wins, upsized to
+  // the same 540px the cards use.
+  const bg = asObj(item["backgroundImage"]);
+  const list = bg?.["thumbnails"];
+  if (Array.isArray(list) && list.length > 0) {
+    const last = asObj(list[list.length - 1]);
+    if (last && typeof last["url"] === "string" && last["url"]) {
+      return last["url"].replace(/=w\d+-h\d+/, "=w540-h540");
+    }
+  }
+  return bestThumbnail(item);
+}
+
+function parseStationButton(item: Json): RadioStation | null {
+  const title = headerText(item["buttonText"]).trim();
+  if (!title) return null;
+  const click = asObj(item["clickCommand"]);
+  const be = click ? asObj(click["browseEndpoint"]) : null;
+  const browseId = be && typeof be["browseId"] === "string" ? be["browseId"] : "";
+  const params = be && typeof be["params"] === "string" ? be["params"] : "";
+  if (!browseId || !params) return null;
+  // Solid-colour buttons carry an ARGB stripe colour; keep it as
+  // the tile background when there is no cover art.
+  const solid = asObj(item["solid"]);
+  const argb = solid?.["leftStripeColor"];
+  const color =
+    typeof argb === "number" && argb > 0
+      ? `#${(argb & 0xffffff).toString(16).padStart(6, "0")}`
+      : "";
+  return { title, browseId, params, thumbnail: stationThumbnail(item), color };
+}
+
+function collectStations(
+  node: unknown,
+  section: string,
+  out: { section: string; station: RadioStation }[],
+): void {
+  if (Array.isArray(node)) {
+    for (const v of node) collectStations(v, section, out);
+    return;
+  }
+  const obj = asObj(node);
+  if (!obj) return;
+  let current = section;
+  const carouselHeader = asObj(obj["musicCarouselShelfBasicHeaderRenderer"]);
+  const shelfHeader = asObj(obj["musicShelfBasicHeaderRenderer"]);
+  const gridHeader = asObj(obj["musicGridRenderer"]);
+  const header = carouselHeader ?? shelfHeader;
+  if (header) {
+    const t = headerText(header["title"]).trim();
+    if (t) current = t;
+  } else if (gridHeader) {
+    const gh = asObj(gridHeader["header"]);
+    const ghInner = gh ? asObj(gh["musicShelfBasicHeaderRenderer"]) : null;
+    if (ghInner) {
+      const t = headerText(ghInner["title"]).trim();
+      if (t) current = t;
+    }
+  }
+  const button = asObj(obj["musicNavigationButtonRenderer"]);
+  if (button) {
+    const station = parseStationButton(button);
+    if (station) out.push({ section: current, station });
+  }
+  for (const v of Object.values(obj)) collectStations(v, current, out);
 }
 
 function shuffle<T>(arr: T[]): T[] {
@@ -1855,6 +1967,32 @@ const cardSchema = z.object({
   subtitle: z.string(),
   kind: z.enum(["album", "playlist"]),
   thumbnail: z.string(),
+});
+
+const radioStationSchema = z.object({
+  title: z.string(),
+  browseId: z.string(),
+  params: z.string(),
+  thumbnail: z.string(),
+  color: z.string(),
+});
+
+const radioStationsResponse = z.object({
+  sections: z.array(
+    z.object({ title: z.string(), stations: z.array(radioStationSchema) }),
+  ),
+  error: z.string().nullable(),
+});
+
+const stationCategoryResponse = z.object({
+  collections: z.array(cardSchema),
+  tracks: z.array(trackSchema),
+  error: z.string().nullable(),
+});
+
+const flowQueueResponse = z.object({
+  tracks: z.array(trackSchema),
+  basis: z.string().nullable(),
 });
 
 const similarArtistSchema = z.object({
@@ -2362,6 +2500,167 @@ const importPlaylistResponse = z.object({
 
 const PLAYLIST_IMPORT_ERROR =
   "Couldn't load this playlist. Please make sure the link is valid and the playlist is set to Public.";
+
+/* Similar-songs queue builder, shared by getSimilarQueue (the
+   queue behind a single tapped song, cap 15) and getFlowQueue
+   (the Radio tab's Flow, several taste seeds at a smaller cap
+   each, interleaved). Tiers: the user's Liked Songs by the seed
+   artist, more by the seed artist live from YouTube Music, then
+   similar artists, then the artist-search neighbourhood —
+   per-artist caps throughout so nobody floods the queue. */
+async function buildSimilarTracks(
+  seed: Track,
+  ctx: ActionContext,
+  cap: number,
+): Promise<{ tracks: Track[]; basis: string | null }> {
+  const seedArtist = primaryArtist(seed.artist).trim();
+  // Discovery tiers never queue karaoke / backing-track /
+  // slowed-sped remix uploads — they flood song-title searches
+  // and are not "similar songs" in any useful sense. (The
+  // user's own Liked Songs tier is exempt: those are theirs.)
+  const isJunk = (t: Track): boolean =>
+    /karaoke|backing track|made popular by|originally perfom|in the style of|slowed|sped up|nightcore|8-bit|reverb/i.test(
+      t.title,
+    ) || /karaoke/i.test(t.artist);
+  const byArtist = (t: Track, artist: string): boolean => {
+    const a = normName(primaryArtist(t.artist));
+    const b = normName(artist);
+    return a !== "" && b !== "" && (a === b || a.includes(b) || b.includes(a));
+  };
+
+  const out: Track[] = [];
+  const inOut = new Set<string>([seed.videoId]);
+  const perArtist = new Map<string, number>();
+  const push = (t: Track, cap: number) => {
+    if (out.length >= cap || inOut.has(t.videoId) || isStarterTrack(t)) return;
+    const key = normName(primaryArtist(t.artist));
+    if ((perArtist.get(key) ?? 0) >= cap) return;
+    perArtist.set(key, (perArtist.get(key) ?? 0) + 1);
+    inOut.add(t.videoId);
+    out.push(t);
+  };
+
+  // Tier 0 — the user's own Liked Songs by the seed artist:
+  // similar by definition, and already theirs.
+  if (seedArtist) {
+    try {
+      const db = ctx.db;
+      const likedRows = await db
+        .select()
+        .from(schema.likedTracks)
+        .where(eq(schema.likedTracks.deviceId, ctx.deviceId))
+        .orderBy(desc(schema.likedTracks.addedAt));
+      for (const l of likedRows) {
+        if (!byArtist(l, seedArtist)) continue;
+        push(
+          {
+            videoId: l.videoId,
+            title: l.title,
+            artist: l.artist,
+            album: l.album,
+            duration: l.duration,
+            thumbnail: l.thumbnail,
+          },
+          3,
+        );
+        if (out.length >= 3) break;
+      }
+    } catch {
+      /* likes are a bonus tier — never break the radio */
+    }
+  }
+
+  // Tier 1 — live searches around the seed: the artist, the
+  // song itself, and the artist's songs. Songs actually BY the
+  // seed artist go first.
+  const queries = seedArtist
+    ? [seedArtist, `${seed.title} ${seedArtist}`, `${seedArtist} songs`]
+    : [seed.title];
+  // A radio queue never repeats the seed song itself — not
+  // another upload of it, and not a cover / remix version of
+  // it by somebody else (those flood the song-title search).
+  const seedBase = baseTitle(seed.title);
+  const notSameSong = (t: Track): boolean => baseTitle(t.title) !== seedBase;
+  const stage1 = (
+    await Promise.all(
+      queries.map((q) => searchYouTubeMusic(q).catch(() => [] as Track[])),
+    )
+  ).map((list) => list.filter((t) => !isJunk(t) && notSameSong(t)));
+  const sameArtist = dedupeTracks(stage1.flat()).filter(
+    (t) => !seedArtist || byArtist(t, seedArtist),
+  );
+  for (const t of sameArtist) push(t, 6);
+
+  // Tier 2 — similar artists: artists who keep appearing across
+  // the seed searches without being the seed artist, ranked by
+  // cross-search frequency (the same derivation the home feed
+  // and Speed Dial use), then their own songs.
+  if (out.length < cap) {
+    const seedKey = normName(seedArtist);
+    const simScores = new Map<string, { name: string; score: number }>();
+    for (const list of stage1) {
+      const counted = new Set<string>();
+      for (const t of list) {
+        const name = primaryArtist(t.artist).trim();
+        const key = normName(name);
+        if (!name || !key || key === seedKey || counted.has(key)) continue;
+        counted.add(key);
+        const cur = simScores.get(key);
+        if (cur) cur.score += 1;
+        else simScores.set(key, { name, score: 1 });
+      }
+    }
+    // Only artists surfacing across at least two of the seed
+    // searches count as similar — a one-off appearance is
+    // usually a compilation / remix channel, not a neighbour.
+    const simArtists = [...simScores.values()]
+      .filter((s) => s.score >= 2)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3);
+    if (simArtists.length > 0) {
+      const stage2 = (
+        await Promise.all(
+          simArtists.map((s) => searchYouTubeMusic(s.name).catch(() => [] as Track[])),
+        )
+      ).map((list) => list.filter((t) => !isJunk(t) && notSameSong(t)));
+      const perSource = stage2.map((list, i) => {
+        const s = simArtists[i];
+        return s ? list.filter((t) => byArtist(t, s.name)) : [];
+      });
+      let added = true;
+      for (let round = 0; added && out.length < cap; round++) {
+        added = false;
+        for (const list of perSource) {
+          const t = list[round];
+          if (t) {
+            const before = out.length;
+            push(t, 3);
+            if (out.length > before) added = true;
+          }
+        }
+      }
+    }
+  }
+
+  // Tier 3 — the last gaps fill from the ARTIST searches only
+  // (same genre / language neighbourhood). The song-title
+  // search is deliberately not a fill source: what it mostly
+  // holds beyond the seed artist is covers and remixes.
+  if (out.length < cap) {
+    const artistLists = [stage1[0] ?? [], stage1[2] ?? []];
+    for (const t of dedupeTracks(artistLists.flat())) push(t, 3);
+  }
+
+  return {
+    tracks: out,
+    basis:
+      out.length > 0
+        ? seedArtist
+          ? `Similar to ${seed.title} — more from ${seedArtist} and artists like them`
+          : `Similar to ${seed.title}`
+        : null,
+  };
+}
 
 export const Actions = {
   getLibrary: {
@@ -3568,154 +3867,7 @@ export const Actions = {
     request: z.object({ track: trackInputSchema }),
     response: similarQueueResponse,
     async handler(args: any, ctx: ActionContext): Promise<z.infer<typeof similarQueueResponse>> {
-      const seed = args.track;
-      const seedArtist = primaryArtist(seed.artist).trim();
-      // Discovery tiers never queue karaoke / backing-track /
-      // slowed-sped remix uploads — they flood song-title searches
-      // and are not "similar songs" in any useful sense. (The
-      // user's own Liked Songs tier is exempt: those are theirs.)
-      const isJunk = (t: Track): boolean =>
-        /karaoke|backing track|made popular by|originally perfom|in the style of|slowed|sped up|nightcore|8-bit|reverb/i.test(
-          t.title,
-        ) || /karaoke/i.test(t.artist);
-      const byArtist = (t: Track, artist: string): boolean => {
-        const a = normName(primaryArtist(t.artist));
-        const b = normName(artist);
-        return a !== "" && b !== "" && (a === b || a.includes(b) || b.includes(a));
-      };
-
-      const out: Track[] = [];
-      const inOut = new Set<string>([seed.videoId]);
-      const perArtist = new Map<string, number>();
-      const push = (t: Track, cap: number) => {
-        if (out.length >= 15 || inOut.has(t.videoId) || isStarterTrack(t)) return;
-        const key = normName(primaryArtist(t.artist));
-        if ((perArtist.get(key) ?? 0) >= cap) return;
-        perArtist.set(key, (perArtist.get(key) ?? 0) + 1);
-        inOut.add(t.videoId);
-        out.push(t);
-      };
-
-      // Tier 0 — the user's own Liked Songs by the seed artist:
-      // similar by definition, and already theirs.
-      if (seedArtist) {
-        try {
-          const db = ctx.db;
-          const likedRows = await db
-            .select()
-            .from(schema.likedTracks)
-            .where(eq(schema.likedTracks.deviceId, ctx.deviceId))
-            .orderBy(desc(schema.likedTracks.addedAt));
-          for (const l of likedRows) {
-            if (!byArtist(l, seedArtist)) continue;
-            push(
-              {
-                videoId: l.videoId,
-                title: l.title,
-                artist: l.artist,
-                album: l.album,
-                duration: l.duration,
-                thumbnail: l.thumbnail,
-              },
-              3,
-            );
-            if (out.length >= 3) break;
-          }
-        } catch {
-          /* likes are a bonus tier — never break the radio */
-        }
-      }
-
-      // Tier 1 — live searches around the seed: the artist, the
-      // song itself, and the artist's songs. Songs actually BY the
-      // seed artist go first.
-      const queries = seedArtist
-        ? [seedArtist, `${seed.title} ${seedArtist}`, `${seedArtist} songs`]
-        : [seed.title];
-      // A radio queue never repeats the seed song itself — not
-      // another upload of it, and not a cover / remix version of
-      // it by somebody else (those flood the song-title search).
-      const seedBase = baseTitle(seed.title);
-      const notSameSong = (t: Track): boolean => baseTitle(t.title) !== seedBase;
-      const stage1 = (
-        await Promise.all(
-          queries.map((q) => searchYouTubeMusic(q).catch(() => [] as Track[])),
-        )
-      ).map((list) => list.filter((t) => !isJunk(t) && notSameSong(t)));
-      const sameArtist = dedupeTracks(stage1.flat()).filter(
-        (t) => !seedArtist || byArtist(t, seedArtist),
-      );
-      for (const t of sameArtist) push(t, 6);
-
-      // Tier 2 — similar artists: artists who keep appearing across
-      // the seed searches without being the seed artist, ranked by
-      // cross-search frequency (the same derivation the home feed
-      // and Speed Dial use), then their own songs.
-      if (out.length < 15) {
-        const seedKey = normName(seedArtist);
-        const simScores = new Map<string, { name: string; score: number }>();
-        for (const list of stage1) {
-          const counted = new Set<string>();
-          for (const t of list) {
-            const name = primaryArtist(t.artist).trim();
-            const key = normName(name);
-            if (!name || !key || key === seedKey || counted.has(key)) continue;
-            counted.add(key);
-            const cur = simScores.get(key);
-            if (cur) cur.score += 1;
-            else simScores.set(key, { name, score: 1 });
-          }
-        }
-        // Only artists surfacing across at least two of the seed
-        // searches count as similar — a one-off appearance is
-        // usually a compilation / remix channel, not a neighbour.
-        const simArtists = [...simScores.values()]
-          .filter((s) => s.score >= 2)
-          .sort((a, b) => b.score - a.score)
-          .slice(0, 3);
-        if (simArtists.length > 0) {
-          const stage2 = (
-            await Promise.all(
-              simArtists.map((s) => searchYouTubeMusic(s.name).catch(() => [] as Track[])),
-            )
-          ).map((list) => list.filter((t) => !isJunk(t) && notSameSong(t)));
-          const perSource = stage2.map((list, i) => {
-            const s = simArtists[i];
-            return s ? list.filter((t) => byArtist(t, s.name)) : [];
-          });
-          let added = true;
-          for (let round = 0; added && out.length < 15; round++) {
-            added = false;
-            for (const list of perSource) {
-              const t = list[round];
-              if (t) {
-                const before = out.length;
-                push(t, 3);
-                if (out.length > before) added = true;
-              }
-            }
-          }
-        }
-      }
-
-      // Tier 3 — the last gaps fill from the ARTIST searches only
-      // (same genre / language neighbourhood). The song-title
-      // search is deliberately not a fill source: what it mostly
-      // holds beyond the seed artist is covers and remixes.
-      if (out.length < 15) {
-        const artistLists = [stage1[0] ?? [], stage1[2] ?? []];
-        for (const t of dedupeTracks(artistLists.flat())) push(t, 3);
-      }
-
-      return {
-        tracks: out,
-        basis:
-          out.length > 0
-            ? seedArtist
-              ? `Similar to ${seed.title} — more from ${seedArtist} and artists like them`
-              : `Similar to ${seed.title}`
-            : null,
-      };
+      return buildSimilarTracks(args.track, ctx, 15);
     },
   },
 
@@ -3936,6 +4088,202 @@ export const Actions = {
             ? seedArtist
               ? `10 more like ${seed.title} — ${seedArtist} and similar artists`
               : `More like ${seed.title}`
+            : null,
+      };
+    },
+  },
+
+  getRadioStations: {
+    description:
+      "Returns the Radio tab's station grid: YouTube Music's own moods & genres categories for India (Chill, Commute, Workout, Bhojpuri, Ghazal/sufi, …), grouped by shelf in YouTube Music's order, each station carrying its cover art (or solid colour) and the browseId + params of its category page for getStationCategory. Live from YouTube Music; an error string means the grid could not be loaded and the client shows a retry.",
+    request: z.object({}),
+    response: radioStationsResponse,
+    async handler(_args: any, _ctx: ActionContext): Promise<z.infer<typeof radioStationsResponse>> {
+      try {
+        const data = await innertubeBrowse("FEmusic_moods_and_genres");
+        const found: { section: string; station: RadioStation }[] = [];
+        collectStations(data, "", found);
+        // Group by shelf in YouTube Music's own order. A category
+        // can repeat across shelves — keep the first home it
+        // appears in; same title with different params is a
+        // different station and survives.
+        const seen = new Set<string>();
+        const sections: { title: string; stations: RadioStation[] }[] = [];
+        const byTitle = new Map<string, { title: string; stations: RadioStation[] }>();
+        for (const { section, station } of found) {
+          const key = `${station.title}|${station.params}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const title = section || "Stations";
+          let bucket = byTitle.get(title);
+          if (!bucket) {
+            bucket = { title, stations: [] };
+            byTitle.set(title, bucket);
+            sections.push(bucket);
+          }
+          bucket.stations.push(station);
+        }
+        if (sections.length === 0) {
+          return { sections: [], error: "No stations came back from YouTube Music right now." };
+        }
+        return { sections, error: null };
+      } catch {
+        return { sections: [], error: "Couldn't load stations — check your connection and try again." };
+      }
+    },
+  },
+
+  getStationCategory: {
+    description:
+      "Loads one Radio station category page (the browseId + params from getRadioStations): the playlists and albums YouTube Music lists for that mood or genre, plus any loose songs on the page. The client shows the collections as cards; tapping one plays it as an endless station. Songs are the fallback for categories that list tracks instead of playlists.",
+    request: z.object({
+      browseId: z.string().min(1).max(200),
+      params: z.string().min(1).max(2000),
+    }),
+    response: stationCategoryResponse,
+    async handler(args: any, _ctx: ActionContext): Promise<z.infer<typeof stationCategoryResponse>> {
+      try {
+        const data = await innertubeBrowseParams(args.browseId, args.params);
+        const feed: FeedSections = { songs: [], cards: [] };
+        collectFeed(data, "", feed);
+        const seenCards = new Set<string>();
+        const collections: Card[] = [];
+        for (const { card } of feed.cards) {
+          if (seenCards.has(card.id)) continue;
+          seenCards.add(card.id);
+          collections.push(card);
+        }
+        const tracks = dedupeTracks(feed.songs.map((s) => s.track)).slice(0, 50);
+        if (collections.length === 0 && tracks.length === 0) {
+          return { collections: [], tracks: [], error: "This station came back empty right now." };
+        }
+        return { collections, tracks, error: null };
+      } catch {
+        return { collections: [], tracks: [], error: "Couldn't load this station — check your connection and try again." };
+      }
+    },
+  },
+
+  getFlowQueue: {
+    description:
+      "Builds Flow, the Radio tab's personal endless station: seeds from the user's own taste (most-played and Liked Songs, diverse artists), expands each seed with the similar-songs tiers, and interleaves the corners of their taste into one queue the client then extends endlessly. A user with no listening yet gets seeds from famous Hindi/English artists so Flow still plays. An empty list means nothing could be built and the client says so honestly.",
+    request: z.object({}),
+    response: flowQueueResponse,
+    async handler(_args: any, ctx: ActionContext): Promise<z.infer<typeof flowQueueResponse>> {
+      const db = ctx.db;
+      let historyRows: (typeof schema.listeningHistory.$inferSelect)[] = [];
+      let likedRows: (typeof schema.likedTracks.$inferSelect)[] = [];
+      try {
+        historyRows = await db
+          .select()
+          .from(schema.listeningHistory)
+          .where(eq(schema.listeningHistory.deviceId, ctx.deviceId))
+          .orderBy(desc(schema.listeningHistory.id))
+          .limit(1000);
+        likedRows = await db
+          .select()
+          .from(schema.likedTracks)
+          .where(eq(schema.likedTracks.deviceId, ctx.deviceId));
+      } catch {
+        /* no taste data yet — famous-artist seeds below */
+      }
+      const likedById = new Map(likedRows.map((l) => [l.videoId, l]));
+      const heard = new Map<string, { title: string; artist: string; plays: number }>();
+      const note = (videoId: string, title: string, artist: string, plays: number) => {
+        if (!videoId) return;
+        const cur = heard.get(videoId);
+        if (cur) {
+          cur.plays += plays;
+          if (!cur.title && title) cur.title = title;
+          if (!cur.artist && artist) cur.artist = artist;
+        } else {
+          heard.set(videoId, { title, artist, plays });
+        }
+      };
+      for (const r of historyRows) {
+        if (r.kind === "play" || r.kind === "like") {
+          note(r.videoId, r.title, r.artist, r.kind === "play" ? 1 : 0);
+        }
+      }
+      for (const l of likedRows) note(l.videoId, l.title, l.artist, 0);
+      const toTrack = (videoId: string, title: string, artist: string): Track => {
+        const liked = likedById.get(videoId);
+        return {
+          videoId,
+          title: liked?.title || title,
+          artist: liked?.artist || artist,
+          album: liked?.album ?? "",
+          duration: liked?.duration ?? "",
+          thumbnail: liked?.thumbnail || thumb(videoId),
+        };
+      };
+
+      // Up to three seeds from different corners of their taste:
+      // most-played first, one per artist.
+      const ranked = [...heard.entries()].sort((a, b) => b[1].plays - a[1].plays);
+      const seeds: Track[] = [];
+      const seedArtists = new Set<string>();
+      for (const [videoId, s] of ranked) {
+        if (seeds.length >= 3) break;
+        const artistKey = normName(primaryArtist(s.artist));
+        if (artistKey && seedArtists.has(artistKey)) continue;
+        if (artistKey) seedArtists.add(artistKey);
+        seeds.push(toTrack(videoId, s.title, s.artist));
+      }
+      // No listening yet: seed Flow from famous artists so the
+      // card is never a dead button.
+      if (seeds.length === 0) {
+        const picks = shuffle([
+          ...FAMOUS_HINDI_ARTISTS.slice(0, 6),
+          ...FAMOUS_ENGLISH_ARTISTS.slice(0, 6),
+        ]).slice(0, 3);
+        const lists = await Promise.all(
+          picks.map((name) => searchYouTubeMusic(name).catch(() => [] as Track[])),
+        );
+        for (const list of lists) {
+          const t = list[0];
+          if (t) seeds.push(t);
+        }
+      }
+      if (seeds.length === 0) return { tracks: [], basis: null };
+
+      const perSeed = await Promise.all(
+        seeds.map((seed) =>
+          buildSimilarTracks(seed, ctx, 9)
+            .then((r) => r.tracks)
+            .catch(() => [] as Track[]),
+        ),
+      );
+      // Interleave seed + similars column by column so Flow moves
+      // between corners of their taste, then shuffle the mix —
+      // radio, not a ranked list.
+      const columns = seeds.map((seed, i) => [seed, ...(perSeed[i] ?? [])]);
+      const out: Track[] = [];
+      const inOut = new Set<string>();
+      const push = (t: Track) => {
+        if (inOut.has(t.videoId) || isStarterTrack(t)) return;
+        inOut.add(t.videoId);
+        out.push(t);
+      };
+      let added = true;
+      for (let round = 0; added && out.length < 24; round++) {
+        added = false;
+        for (const col of columns) {
+          const t = col[round];
+          if (t) {
+            const before = out.length;
+            push(t);
+            if (out.length > before) added = true;
+          }
+        }
+      }
+      const tracks = shuffle(out).slice(0, 24);
+      const names = seeds.map((s) => primaryArtist(s.artist)).filter(Boolean);
+      return {
+        tracks,
+        basis:
+          tracks.length > 0
+            ? `Flow — endless music picked for you${names.length > 0 ? `, from ${names.join(", ")} and artists like them` : ""}`
             : null,
       };
     },
