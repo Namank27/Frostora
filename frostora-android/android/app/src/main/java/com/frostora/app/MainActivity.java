@@ -56,8 +56,8 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onPause() {
         super.onPause();
-        if (this.bridge != null && MediaPlaybackService.isPlaying()) {
-            this.bridge.getWebView().onResume();
+        if (getBridge() != null && MediaPlaybackService.isPlaying()) {
+            ((android.webkit.WebView) getBridge().getWebView()).onResume();
         }
     }
 }
