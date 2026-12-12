@@ -7539,15 +7539,16 @@ export function App() {
               ))}
             </div>
 
-            <div className="mt-5 mb-3 flex items-end justify-between">
-              <h2 className="text-[15px] font-bold tracking-[0.14em] uppercase">Speed dial</h2>
-              <ShinyButton
+            <div className="mt-6 mb-3 flex items-end justify-between">
+              <h2 className="font-display text-[24px]">Speed dial</h2>
+              <button
+                type="button"
                 onClick={refreshSpeedDial}
                 aria-label="Refresh Speed Dial from your listening"
-                className="min-h-[36px] px-4 py-1.5 text-[11px] tracking-[0.16em] uppercase"
+                className="glass-soft min-h-[36px] rounded-full px-4 py-1.5 text-[13px] text-white/80 transition-transform duration-150 active:scale-[0.97]"
               >
                 {speedDial.isFetching ? "Refreshing…" : "Refresh"}
-              </ShinyButton>
+              </button>
             </div>
             {speedPool.length > 0 ? (
               <SpeedDial key={speedNonce} pool={speedPool} onPlayTrack={onRowPlay} occluded={expanded || showLyrics} />
@@ -7580,11 +7581,7 @@ export function App() {
 
             {homeFeed.isSuccess && homeFeed.data.source === "live" && (homeFeed.data.playlists.length > 0 || homeFeed.data.albums.length > 0) && (
               <>
-                <h2 className="mt-8 text-[15px] leading-snug font-bold tracking-[0.05em] uppercase">
-                  Music that&rsquo;s hot and happening!
-                  <br />
-                  <span className="text-[var(--dim)]">India&rsquo;s biggest hits</span>
-                </h2>
+                <h2 className="font-display mt-9 text-[24px]">India&rsquo;s biggest hits</h2>
                 <div
                   className="shelf-fade mt-3 flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                   role="group"
@@ -7634,13 +7631,14 @@ export function App() {
               <div className="rise">
                 <div className="mt-9 mb-2 flex items-end justify-between">
                   <h2 className="font-display text-[24px]">Quick picks</h2>
-                  <ShinyButton
+                  <button
+                    type="button"
                     onClick={() => playAt(homeFeed.data.recommended.slice(0, 5), 0)}
                     aria-label="Play all Quick picks"
-                    className="px-4 py-1.5 text-[12px] tracking-[0.1em] uppercase"
+                    className="glass-soft min-h-[36px] rounded-full px-4 py-1.5 text-[13px] text-white/80 transition-transform duration-150 active:scale-[0.97]"
                   >
                     Play all
-                  </ShinyButton>
+                  </button>
                 </div>
                 {homeFeed.data.recommendedBasis && (
                   <p className="-mt-1 mb-2 text-[13px] text-[var(--dim)]">{homeFeed.data.recommendedBasis}</p>
