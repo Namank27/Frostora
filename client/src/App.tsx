@@ -4664,6 +4664,25 @@ export function App() {
     staleTime: 1000 * 60 * 60,
   });
 
+  // Smooth clock for the panel lyric line: progress state only
+  // updates once a second, which made the line flip up to a
+  // second late (and the old +0.15 lead made it early on other
+  // songs). Anchor to the last real progress value and tick
+  // locally while playing, so the line changes on time.
+  const panelAnchorRef = useRef({ t: 0, at: 0 });
+  const [panelClock, setPanelClock] = useState(0);
+  useEffect(() => {
+    panelAnchorRef.current = { t: progress.t, at: Date.now() };
+  }, [progress.t]);
+  useEffect(() => {
+    if (!isDesktop || !desktopPanelOpen) return;
+    const id = window.setInterval(() => {
+      const a = panelAnchorRef.current;
+      setPanelClock(a.t + (playing ? (Date.now() - a.at) / 1000 : 0));
+    }, 200);
+    return () => window.clearInterval(id);
+  }, [isDesktop, desktopPanelOpen, playing]);
+
   // Official music video for the Video view: resolved lazily the
   // first time the user asks for video on this track, then cached
   // for an hour (the server caches the lookup too). The playing
@@ -9285,7 +9304,7 @@ export function App() {
         <aside className="spatial-panel-right fixed top-0 right-0 bottom-0 z-40 hidden w-[360px] overflow-hidden lg:block" aria-label="Now Playing panel">
           <img src={smallThumb(current.thumbnail)} alt="" aria-hidden="true" decoding="async" className="pointer-events-none absolute inset-0 h-full w-full scale-150 object-cover opacity-40 blur-2xl" />
           <div className="pointer-events-none absolute inset-0 bg-[#101013]/65" aria-hidden="true" />
-          <div className="relative z-10 flex h-full flex-col overflow-hidden px-5 py-4">
+          <div className="relative z-10 flex h-full flex-col overflow-y-auto overscroll-contain px-5 py-4">
             <div className="flex flex-none items-center justify-between px-1">
               <p className="text-[11px] tracking-[0.24em] text-white/60 uppercase">Now Playing</p>
               <button
@@ -9375,7 +9394,7 @@ export function App() {
               if (!d || (d.kind !== "synced" && d.kind !== "karaoke")) return null;
               let txt = "";
               for (const l of d.lines) {
-                if (l.time !== null && l.time <= progress.t + 0.15) txt = l.text;
+                if (l.time !== null && l.time <= panelClock + 0.05) txt = l.text;
                 else break;
               }
               return txt ? (
