@@ -1582,3 +1582,10 @@ input[type="range"].np-fader:focus-visible::-moz-range-thumb {
     display: none;
   }
 }
+
+/* One clear button only: hide the browser's native search ×
+   (the app renders its own). */
+input[type="search"]::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}

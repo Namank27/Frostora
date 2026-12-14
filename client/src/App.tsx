@@ -2977,7 +2977,7 @@ function AddPlaylistSheet({
   onOpenPlaylist: (card: MusicCard) => void;
 }) {
   const queryClient = useQueryClient();
-  const [mode, setMode] = useState<"create" | "import">("import");
+  const [mode, setMode] = useState<"create" | "import">("create");
   const [createName, setCreateName] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
   const [url, setUrl] = useState("");
@@ -3072,7 +3072,7 @@ function AddPlaylistSheet({
 
   return (
     <div
-      className="fixed inset-0 z-[90] flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
+      className="fixed inset-0 z-[90] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
       role="presentation"
       onClick={() => {
         if (!busy) onClose();
@@ -3082,7 +3082,7 @@ function AddPlaylistSheet({
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-playlist-title"
-        className="vision-panel sheet-in w-full max-w-md rounded-t-[28px] p-5 sm:rounded-[28px]"
+        className="vision-panel sheet-in w-full max-w-md rounded-t-[28px] bg-[#101013]/95 p-5 sm:rounded-[28px]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
@@ -3364,7 +3364,7 @@ function AddToPlaylistSheet({
 
   return (
     <div
-      className="fixed inset-0 z-[90] flex items-end justify-center bg-black/60 sm:items-center sm:p-4"
+      className="fixed inset-0 z-[90] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4"
       role="presentation"
       onClick={() => {
         if (!busyId) onClose();
@@ -3374,7 +3374,7 @@ function AddToPlaylistSheet({
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-to-playlist-title"
-        className="vision-panel sheet-in w-full max-w-md rounded-t-[28px] p-5 sm:rounded-[28px]"
+        className="vision-panel sheet-in w-full max-w-md rounded-t-[28px] bg-[#101013]/95 p-5 sm:rounded-[28px]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
@@ -7512,6 +7512,7 @@ export function App() {
       )}
 
       <main className={`mx-auto w-full max-w-3xl px-5 lg:max-w-[920px] ${current ? "pb-64" : "pb-32"}`}>
+        <h1 className="sr-only">Frostora — Web Music Player</h1>
         {!openCard && tab === "home" && (
           <section className="pt-4">
             {/* Mood chips — each one runs a real live search for that mood */}
@@ -7533,6 +7534,8 @@ export function App() {
               ))}
             </div>
 
+            {(speedPool.length > 0 || speedDial.isPending) && (
+            <>
             <div className="mt-6 mb-3 flex items-end justify-between">
               <h2 className="font-display text-[24px]">Speed dial</h2>
               <button
@@ -7571,6 +7574,8 @@ export function App() {
                   Try again
                 </button>
               </div>
+            )}
+            </>
             )}
 
             {homeFeed.isSuccess && homeFeed.data.source === "live" && (homeFeed.data.playlists.length > 0 || homeFeed.data.albums.length > 0) && (
@@ -7760,11 +7765,11 @@ export function App() {
               </>
             )}
 
-            {homeFeed.isSuccess && homeFeed.data.source === "live" && homeFeed.data.playlists.length > 0 && (
+            {homeFeed.isSuccess && homeFeed.data.source === "live" && homeFeed.data.playlists.slice(10).length > 0 && (
               <>
                 <h2 className="font-display mt-9 mb-3 text-[24px]">Playlists from YouTube Music</h2>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  {homeFeed.data.playlists.map((c) => (
+                  {homeFeed.data.playlists.slice(10).map((c) => (
                     <CollectionCard key={c.id} card={c} onOpen={setOpenCard} />
                   ))}
                 </div>
