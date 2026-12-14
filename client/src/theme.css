@@ -1570,3 +1570,15 @@ input[type="range"].np-fader:focus-visible::-moz-range-thumb {
     animation: none;
   }
 }
+
+/* PC polish (14 Dec 2026, Naman): hide scrollbars on desktop —
+   the chunky native bars ruin the glass look. Scrolling still
+   works with wheel/trackpad/keys; phone unaffected. */
+@media (min-width: 1024px) {
+  * {
+    scrollbar-width: none;
+  }
+  *::-webkit-scrollbar {
+    display: none;
+  }
+}
