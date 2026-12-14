@@ -2661,20 +2661,33 @@ async function buildSimilarTracks(
     return a !== "" && b !== "" && (a === b || a.includes(b) || b.includes(a));
   };
 
-  const out: Track[] = [];
-  const inOut = new Set<string>([seed.videoId]);
+  // Variety-first queue building (Naman, 14 Dec 2026: "whenever
+  // I play a song in the queue only that artist song comes").
+  // The old tiers front-loaded the seed artist — up to 6 of 15
+  // songs, all first — so variety only arrived deep in the
+  // queue. Now candidates collect into buckets (seed artist,
+  // one per similar artist, neighbourhood fill) and interleave
+  // round-robin, with the seed artist capped at 3 total.
+  const seenIds = new Set<string>([seed.videoId]);
   const perArtist = new Map<string, number>();
-  const push = (t: Track, cap: number) => {
-    if (out.length >= cap || inOut.has(t.videoId) || isStarterTrack(t)) return;
-    const key = normName(primaryArtist(t.artist));
-    if ((perArtist.get(key) ?? 0) >= cap) return;
-    perArtist.set(key, (perArtist.get(key) ?? 0) + 1);
-    inOut.add(t.videoId);
-    out.push(t);
+  const bucketOf = (candidates: Track[], max: number): Track[] => {
+    const bucket: Track[] = [];
+    for (const t of candidates) {
+      if (bucket.length >= max) break;
+      if (seenIds.has(t.videoId) || isStarterTrack(t)) continue;
+      const key = normName(primaryArtist(t.artist));
+      if ((perArtist.get(key) ?? 0) >= 3) continue;
+      perArtist.set(key, (perArtist.get(key) ?? 0) + 1);
+      seenIds.add(t.videoId);
+      bucket.push(t);
+    }
+    return bucket;
   };
 
-  // Tier 0 — the user's own Liked Songs by the seed artist:
-  // similar by definition, and already theirs.
+  // Tier 0 candidates — the user's own Liked Songs by the seed
+  // artist: similar by definition, and already theirs. They lead
+  // the seed bucket, so a favourite lands right after the seed.
+  const likedCandidates: Track[] = [];
   if (seedArtist) {
     try {
       const db = ctx.db;
@@ -2685,18 +2698,15 @@ async function buildSimilarTracks(
         .orderBy(desc(schema.likedTracks.addedAt));
       for (const l of likedRows) {
         if (!byArtist(l, seedArtist)) continue;
-        push(
-          {
-            videoId: l.videoId,
-            title: l.title,
-            artist: l.artist,
-            album: l.album,
-            duration: l.duration,
-            thumbnail: l.thumbnail,
-          },
-          3,
-        );
-        if (out.length >= 3) break;
+        likedCandidates.push({
+          videoId: l.videoId,
+          title: l.title,
+          artist: l.artist,
+          album: l.album,
+          duration: l.duration,
+          thumbnail: l.thumbnail,
+        });
+        if (likedCandidates.length >= 2) break;
       }
     } catch {
       /* likes are a bonus tier — never break the radio */
@@ -2704,8 +2714,7 @@ async function buildSimilarTracks(
   }
 
   // Tier 1 — live searches around the seed: the artist, the
-  // song itself, and the artist's songs. Songs actually BY the
-  // seed artist go first.
+  // song itself, and the artist's songs.
   const queries = seedArtist
     ? [seedArtist, `${seed.title} ${seedArtist}`, `${seedArtist} songs`]
     : [seed.title];
@@ -2722,66 +2731,82 @@ async function buildSimilarTracks(
   const sameArtist = dedupeTracks(stage1.flat()).filter(
     (t) => !seedArtist || byArtist(t, seedArtist),
   );
-  for (const t of sameArtist) push(t, 6);
+  const seedBucket = bucketOf([...likedCandidates, ...sameArtist], 3);
 
   // Tier 2 — similar artists: artists who keep appearing across
   // the seed searches without being the seed artist, ranked by
   // cross-search frequency (the same derivation the home feed
   // and Speed Dial use), then their own songs.
-  if (out.length < cap) {
-    const seedKey = normName(seedArtist);
-    const simScores = new Map<string, { name: string; score: number }>();
-    for (const list of stage1) {
-      const counted = new Set<string>();
-      for (const t of list) {
-        const name = primaryArtist(t.artist).trim();
-        const key = normName(name);
-        if (!name || !key || key === seedKey || counted.has(key)) continue;
-        counted.add(key);
-        const cur = simScores.get(key);
-        if (cur) cur.score += 1;
-        else simScores.set(key, { name, score: 1 });
-      }
-    }
-    // Only artists surfacing across at least two of the seed
-    // searches count as similar — a one-off appearance is
-    // usually a compilation / remix channel, not a neighbour.
-    const simArtists = [...simScores.values()]
-      .filter((s) => s.score >= 2)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 3);
-    if (simArtists.length > 0) {
-      const stage2 = (
-        await Promise.all(
-          simArtists.map((s) => searchYouTubeMusic(s.name).catch(() => [] as Track[])),
-        )
-      ).map((list) => list.filter((t) => !isJunk(t) && notSameSong(t)));
-      const perSource = stage2.map((list, i) => {
-        const s = simArtists[i];
-        return s ? list.filter((t) => byArtist(t, s.name)) : [];
-      });
-      let added = true;
-      for (let round = 0; added && out.length < cap; round++) {
-        added = false;
-        for (const list of perSource) {
-          const t = list[round];
-          if (t) {
-            const before = out.length;
-            push(t, 3);
-            if (out.length > before) added = true;
-          }
-        }
-      }
+  const seedKey = normName(seedArtist);
+  const simScores = new Map<string, { name: string; score: number }>();
+  for (const list of stage1) {
+    const counted = new Set<string>();
+    for (const t of list) {
+      const name = primaryArtist(t.artist).trim();
+      const key = normName(name);
+      if (!name || !key || key === seedKey || counted.has(key)) continue;
+      counted.add(key);
+      const cur = simScores.get(key);
+      if (cur) cur.score += 1;
+      else simScores.set(key, { name, score: 1 });
     }
   }
+  // Artists surfacing across at least two seed searches rank
+  // first; if fewer than three qualify (common when the seed
+  // searches are dominated by the seed artist), the strongest
+  // one-off neighbours fill the remaining slots so the queue
+  // still gets its variety.
+  const rankedSim = [...simScores.values()].sort((a, b) => b.score - a.score);
+  const simArtists = [
+    ...rankedSim.filter((s) => s.score >= 2),
+    ...rankedSim.filter((s) => s.score < 2),
+  ].slice(0, 4);
+  let simBuckets: Track[][] = [];
+  if (simArtists.length > 0) {
+    const stage2 = (
+      await Promise.all(
+        simArtists.map((s) => searchYouTubeMusic(s.name).catch(() => [] as Track[])),
+      )
+    ).map((list) => list.filter((t) => !isJunk(t) && notSameSong(t)));
+    simBuckets = stage2.map((list, i) => {
+      const s = simArtists[i];
+      return s ? bucketOf(list.filter((t) => byArtist(t, s.name)), 3) : [];
+    });
+  }
 
-  // Tier 3 — the last gaps fill from the ARTIST searches only
-  // (same genre / language neighbourhood). The song-title
-  // search is deliberately not a fill source: what it mostly
-  // holds beyond the seed artist is covers and remixes.
-  if (out.length < cap) {
-    const artistLists = [stage1[0] ?? [], stage1[2] ?? []];
-    for (const t of dedupeTracks(artistLists.flat())) push(t, 3);
+  // Tier 3 — neighbourhood fill from the artist searches (same
+  // genre / language), non-seed artists first. The song-title
+  // search joins only as a last resort: beyond the seed artist
+  // it mostly holds covers and remixes.
+  const neighbourhood = dedupeTracks([
+    ...(stage1[0] ?? []),
+    ...(stage1[2] ?? []),
+    ...stage1.flat(),
+  ]);
+  const fillBucket = bucketOf(
+    [
+      ...neighbourhood.filter((t) => seedArtist && !byArtist(t, seedArtist)),
+      ...neighbourhood.filter((t) => !seedArtist || byArtist(t, seedArtist)),
+    ],
+    cap,
+  );
+
+  // Interleave: seed, similar artists, fill — repeat. No artist
+  // ever plays twice in a row unless every bucket is exhausted.
+  const buckets = [seedBucket, ...simBuckets, fillBucket].filter(
+    (b) => b.length > 0,
+  );
+  const out: Track[] = [];
+  let added = true;
+  for (let round = 0; added && out.length < cap; round++) {
+    added = false;
+    for (const bucket of buckets) {
+      const t = bucket[round];
+      if (t && out.length < cap) {
+        out.push(t);
+        added = true;
+      }
+    }
   }
 
   return {
@@ -4051,24 +4076,46 @@ export const Actions = {
         !isJunk(t) &&
         !isStarterTrack(t);
 
-      const out: Track[] = [];
+      // Variety-first, same as buildSimilarTracks (14 Dec 2026):
+      // buckets interleaved round-robin, seed artist capped at 3
+      // of 10 — the old tiers front-loaded up to 7 same-artist
+      // songs, so the queue felt like one artist on repeat.
       const inOut = new Set<string>();
       const inOutKeys = new Set<string>();
       const perArtist = new Map<string, number>();
-      const push = (t: Track, cap: number): boolean => {
-        if (out.length >= TARGET) return false;
-        if (!isNew(t) || inOut.has(t.videoId) || inOutKeys.has(keyOf(t))) return false;
-        const key = normName(primaryArtist(t.artist));
-        if ((perArtist.get(key) ?? 0) >= cap) return false;
-        perArtist.set(key, (perArtist.get(key) ?? 0) + 1);
-        inOut.add(t.videoId);
-        inOutKeys.add(keyOf(t));
-        out.push(t);
-        return true;
+      const bucketOf = (
+        candidates: Track[],
+        max: number,
+        junkExempt = false,
+      ): Track[] => {
+        const bucket: Track[] = [];
+        for (const t of candidates) {
+          if (bucket.length >= max) break;
+          // Liked songs are exempt from the junk filter (the
+          // user's own picks) but never from the exclusion sets.
+          const usable = junkExempt
+            ? !excludeIds.has(t.videoId) &&
+              !excludeKeys.has(keyOf(t)) &&
+              baseTitle(t.title) !== seedBase &&
+              !isStarterTrack(t)
+            : isNew(t);
+          if (!usable || inOut.has(t.videoId) || inOutKeys.has(keyOf(t))) continue;
+          const key = normName(primaryArtist(t.artist));
+          if ((perArtist.get(key) ?? 0) >= 3) continue;
+          perArtist.set(key, (perArtist.get(key) ?? 0) + 1);
+          inOut.add(t.videoId);
+          inOutKeys.add(keyOf(t));
+          bucket.push(t);
+        }
+        return bucket;
       };
 
-      // Tier 0 — the user's own Liked Songs by the seed artist that
-      // are not already queued: similar by definition, already theirs.
+      // Tier 0 candidates — the user's own Liked Songs by the
+      // seed artist that are not already queued. They lead the
+      // seed bucket. (Exempt from the junk filter — they are the
+      // user's own picks — but never from the exclusion sets,
+      // which bucketOf's isNew check enforces.)
+      const likedCandidates: Track[] = [];
       if (seedArtist) {
         try {
           const db = ctx.db;
@@ -4087,17 +4134,8 @@ export const Actions = {
               thumbnail: l.thumbnail,
             };
             if (!byArtist(t, seedArtist)) continue;
-            // Liked songs are exempt from the junk filter (they are
-            // the user's own picks) but never from the exclusion sets.
-            if (excludeIds.has(t.videoId) || excludeKeys.has(keyOf(t))) continue;
-            if (out.length >= TARGET || inOut.has(t.videoId)) continue;
-            const key = normName(primaryArtist(t.artist));
-            if ((perArtist.get(key) ?? 0) >= 3) continue;
-            perArtist.set(key, (perArtist.get(key) ?? 0) + 1);
-            inOut.add(t.videoId);
-            inOutKeys.add(keyOf(t));
-            out.push(t);
-            if (out.length >= 3) break;
+            likedCandidates.push(t);
+            if (likedCandidates.length >= 2) break;
           }
         } catch {
           /* likes are a bonus tier — never break the fetch */
@@ -4107,8 +4145,7 @@ export const Actions = {
       // Tier 1 — live searches around the seed artist with varied
       // phrasings, because each phrasing returns a different slice
       // of the artist's catalogue — essential when the queue
-      // already holds the obvious top results (the screenshot case:
-      // eight songs by the same artist already queued).
+      // already holds the obvious top results.
       const queries = seedArtist
         ? [
             seedArtist,
@@ -4127,72 +4164,74 @@ export const Actions = {
       const sameArtist = dedupeTracks(stage1.flat()).filter(
         (t) => !seedArtist || byArtist(t, seedArtist),
       );
-      for (const t of sameArtist) {
-        push(t, 7);
-        if (out.length >= TARGET) break;
-      }
+      const seedBucket = bucketOf([...likedCandidates, ...sameArtist], 3, true);
 
       // Tier 2 — similar artists: artists who keep appearing across
       // the seed searches without being the seed artist, ranked by
-      // cross-search frequency, then their own songs round-robin.
-      if (out.length < TARGET) {
-        const seedKey = normName(seedArtist);
-        const simScores = new Map<string, { name: string; score: number }>();
-        for (const list of stage1) {
-          const counted = new Set<string>();
-          for (const t of list) {
-            const name = primaryArtist(t.artist).trim();
-            const key = normName(name);
-            if (!name || !key || key === seedKey || counted.has(key)) continue;
-            counted.add(key);
-            const cur = simScores.get(key);
-            if (cur) cur.score += 1;
-            else simScores.set(key, { name, score: 1 });
-          }
-        }
-        let simArtists = [...simScores.values()]
-          .filter((s) => s.score >= 2)
-          .sort((a, b) => b.score - a.score)
-          .slice(0, 4);
-        if (simArtists.length === 0) {
-          simArtists = [...simScores.values()]
-            .sort((a, b) => b.score - a.score)
-            .slice(0, 3);
-        }
-        if (simArtists.length > 0) {
-          const stage2 = (
-            await Promise.all(
-              simArtists.flatMap((s) => [
-                searchYouTubeMusic(s.name).catch(() => [] as Track[]),
-                searchYouTubeMusic(`${s.name} songs`).catch(() => [] as Track[]),
-              ]),
-            )
-          ).map((list) => list.filter(isNew));
-          // stage2 is [artist0, artist0-songs, artist1, artist1-songs, …]
-          const perSource: Track[][] = simArtists.map((s, i) => {
-            const merged = dedupeTracks([
-              ...(stage2[i * 2] ?? []),
-              ...(stage2[i * 2 + 1] ?? []),
-            ]);
-            return merged.filter((t) => byArtist(t, s.name));
-          });
-          let added = true;
-          for (let round = 0; added && out.length < TARGET; round++) {
-            added = false;
-            for (const list of perSource) {
-              const t = list[round];
-              if (t && push(t, 4)) added = true;
-            }
-          }
+      // cross-search frequency, then their own songs.
+      const seedKey = normName(seedArtist);
+      const simScores = new Map<string, { name: string; score: number }>();
+      for (const list of stage1) {
+        const counted = new Set<string>();
+        for (const t of list) {
+          const name = primaryArtist(t.artist).trim();
+          const key = normName(name);
+          if (!name || !key || key === seedKey || counted.has(key)) continue;
+          counted.add(key);
+          const cur = simScores.get(key);
+          if (cur) cur.score += 1;
+          else simScores.set(key, { name, score: 1 });
         }
       }
+      const rankedSim = [...simScores.values()].sort((a, b) => b.score - a.score);
+      const simArtists = [
+        ...rankedSim.filter((s) => s.score >= 2),
+        ...rankedSim.filter((s) => s.score < 2),
+      ].slice(0, 4);
+      let simBuckets: Track[][] = [];
+      if (simArtists.length > 0) {
+        const stage2 = (
+          await Promise.all(
+            simArtists.flatMap((s) => [
+              searchYouTubeMusic(s.name).catch(() => [] as Track[]),
+              searchYouTubeMusic(`${s.name} songs`).catch(() => [] as Track[]),
+            ]),
+          )
+        ).map((list) => list.filter(isNew));
+        // stage2 is [artist0, artist0-songs, artist1, artist1-songs, …]
+        simBuckets = simArtists.map((s, i) => {
+          const merged = dedupeTracks([
+            ...(stage2[i * 2] ?? []),
+            ...(stage2[i * 2 + 1] ?? []),
+          ]);
+          return bucketOf(merged.filter((t) => byArtist(t, s.name)), 3);
+        });
+      }
 
-      // Tier 3 — fill from every seed search result (same genre /
-      // language neighbourhood), per-artist capped.
-      if (out.length < TARGET) {
-        for (const t of dedupeTracks(stage1.flat())) {
-          push(t, 3);
-          if (out.length >= TARGET) break;
+      // Tier 3 — neighbourhood fill from every seed search result
+      // (same genre / language), non-seed artists first.
+      const neighbourhood = dedupeTracks(stage1.flat());
+      const fillBucket = bucketOf(
+        [
+          ...neighbourhood.filter((t) => seedArtist && !byArtist(t, seedArtist)),
+          ...neighbourhood.filter((t) => !seedArtist || byArtist(t, seedArtist)),
+        ],
+        TARGET,
+      );
+
+      const buckets = [seedBucket, ...simBuckets, fillBucket].filter(
+        (b) => b.length > 0,
+      );
+      const out: Track[] = [];
+      let added = true;
+      for (let round = 0; added && out.length < TARGET; round++) {
+        added = false;
+        for (const bucket of buckets) {
+          const t = bucket[round];
+          if (t && out.length < TARGET) {
+            out.push(t);
+            added = true;
+          }
         }
       }
 
@@ -4208,9 +4247,9 @@ export const Actions = {
             extraQueries.map((q) => searchYouTubeMusic(q).catch(() => [] as Track[])),
           )
         ).map((list) => list.filter(isNew));
-        for (const t of dedupeTracks(extra.flat())) {
-          push(t, 4);
+        for (const t of bucketOf(dedupeTracks(extra.flat()), TARGET)) {
           if (out.length >= TARGET) break;
+          out.push(t);
         }
       }
 
