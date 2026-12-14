@@ -7292,10 +7292,12 @@ export function App() {
         </button>
         <button
           type="button"
-          onClick={() => goToLibrary("made")}
-          aria-label="Made For You"
+          onClick={() => { setTab("radio"); setOpenCard(null); setRadioCategory(null); }}
+          aria-label="Radio"
+          aria-current={tab === "radio" && !openCard ? "page" : undefined}
+          className={tab === "radio" && !openCard ? "is-active" : ""}
         >
-          <Icon d={P.radio} size={19} />
+          <Icon d={P.broadcast} size={19} />
         </button>
         <button
           type="button"
@@ -8516,7 +8518,7 @@ export function App() {
                     </div>
                   )}
                 {stationCategory.data && stationCategory.data.collections.length > 0 && (
-                  <div className="stagger grid grid-cols-2 gap-3 pt-5 sm:grid-cols-3">
+                  <div className="stagger grid grid-cols-2 gap-3 pt-5 sm:grid-cols-3 lg:grid-cols-4">
                     {stationCategory.data.collections.map((card) => (
                       <button
                         key={card.id}
@@ -8709,7 +8711,7 @@ export function App() {
                 {radioStations.data?.sections.map((section) => (
                   <div key={section.title}>
                     <h3 className="pt-6 text-[19px] font-bold">{section.title}</h3>
-                    <div className="stagger grid grid-cols-4 gap-2 pt-3">
+                    <div className="stagger grid grid-cols-4 gap-2 pt-3 lg:grid-cols-6 lg:gap-3">
                       {section.stations.map((station) => (
                         <button
                           key={`${station.title}|${station.params}`}
