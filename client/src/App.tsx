@@ -4660,7 +4660,7 @@ export function App() {
         ...(currentDurationSec !== undefined ? { durationSec: currentDurationSec } : {}),
         ...(lyricsNonce > 0 ? { forceRefresh: true } : {}),
       }),
-    enabled: isDesktop && desktopPanelOpen && !!queue[qIndex],
+    enabled: isDesktop && (desktopPanelOpen || expanded) && !!queue[qIndex],
     staleTime: 1000 * 60 * 60,
   });
 
@@ -4675,13 +4675,13 @@ export function App() {
     panelAnchorRef.current = { t: progress.t, at: Date.now() };
   }, [progress.t]);
   useEffect(() => {
-    if (!isDesktop || !desktopPanelOpen) return;
+    if (!isDesktop || (!desktopPanelOpen && !expanded)) return;
     const id = window.setInterval(() => {
       const a = panelAnchorRef.current;
       setPanelClock(a.t + (playing ? (Date.now() - a.at) / 1000 : 0));
     }, 200);
     return () => window.clearInterval(id);
-  }, [isDesktop, desktopPanelOpen, playing]);
+  }, [isDesktop, desktopPanelOpen, expanded, playing]);
 
   // Official music video for the Video view: resolved lazily the
   // first time the user asks for video on this track, then cached
@@ -9622,7 +9622,304 @@ export function App() {
               page scroll (the phone column stretched tall and
               scrolled on his laptop). Queue becomes a right-side
               panel on lg instead of pushing the layout down. */}
-          <div className="relative z-10 mx-auto flex h-full w-full max-w-xl flex-col overflow-y-auto px-6 pb-[max(env(safe-area-inset-bottom),18px)] pt-[max(env(safe-area-inset-top),14px)]">
+          {/* PC full player layout (14 Dec 2026, Naman's
+              reference): cover left, lyrics right with the current
+              line bright, title centred below, wide glass control
+              bar at the bottom. Same features and icons as the
+              phone player — layout only, lg only. Video mode
+              falls back to the column below. */}
+          {!videoOnScreen && (
+            <div className="relative z-10 mx-auto hidden h-full w-full max-w-5xl flex-col overflow-y-auto overscroll-contain px-10 py-6 lg:flex">
+              <div className="flex flex-none items-start justify-between">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpanded(false);
+                    setShowLyrics(false);
+                  }}
+                  aria-label="Close full player"
+                  className="glass-soft flex h-10 w-10 items-center justify-center rounded-full text-white transition-transform duration-150 hover:scale-[1.06] active:scale-[0.94]"
+                >
+                  <Icon d={P.chevronDown} size={21} />
+                </button>
+                {hasOfficialVideo ? (
+                  <button
+                    type="button"
+                    onClick={() => requestModeSwitch(true)}
+                    aria-label="Switch to video — keeps your place in the song"
+                    className="glass-soft flex h-10 w-10 items-center justify-center rounded-full text-white/60 transition-transform duration-150 hover:scale-[1.06] active:scale-[0.94]"
+                  >
+                    <Icon d={P.cast} size={20} />
+                  </button>
+                ) : (
+                  <span className="h-10 w-10" aria-hidden="true" />
+                )}
+              </div>
+
+              <div className="mt-2 flex flex-1 items-center gap-12">
+                <div className="w-[min(38vh,340px)] flex-none">
+                  <LiquidArt
+                    src={posterSrc}
+                    visualKey={posterKey}
+                    dirRef={navDirRef}
+                    alt={`Artwork for ${current.title}`}
+                    playing={playing}
+                  />
+                </div>
+                <div className="min-w-0 flex-1" aria-label="Lyrics">
+                  {(() => {
+                    const d = panelLyrics.data;
+                    if (!d || (d.kind !== "synced" && d.kind !== "karaoke")) {
+                      return (
+                        <p className="text-[20px] font-semibold text-white/40">
+                          {panelLyrics.isFetching ? "Loading lyrics…" : "No synced lyrics for this song."}
+                        </p>
+                      );
+                    }
+                    let idx = -1;
+                    for (let i = 0; i < d.lines.length; i++) {
+                      const l = d.lines[i];
+                      if (l && l.time !== null && l.time <= panelClock + 0.05) idx = i;
+                      else break;
+                    }
+                    const windowLines = [idx - 1, idx, idx + 1, idx + 2]
+                      .map((i) => ({ i, line: d.lines[i] }))
+                      .filter((x) => x.line && x.line.text);
+                    if (windowLines.length === 0) {
+                      const first = d.lines.find((l) => l.text);
+                      return first ? (
+                        <p className="text-[24px] leading-snug font-semibold text-white/45">{first.text}</p>
+                      ) : null;
+                    }
+                    return (
+                      <div className="space-y-3">
+                        {windowLines.map(({ i, line }) => (
+                          <p
+                            key={i}
+                            className={
+                              i === idx
+                                ? "text-[27px] leading-snug font-bold text-white transition-colors duration-300"
+                                : "text-[24px] leading-snug font-semibold text-white/40 transition-colors duration-300"
+                            }
+                          >
+                            {line!.text}
+                          </p>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+
+              <div className="mt-4 flex-none text-center">
+                <h2 className="truncate text-[28px] font-extrabold tracking-[0.03em] text-white uppercase">{current.title}</h2>
+                <p className="mt-1 text-[11px] tracking-[0.3em] text-white/70 uppercase">{current.artist}</p>
+              </div>
+
+              {skipNote && (
+                <p className="rise mx-auto mt-3 w-fit flex-none rounded-full bg-black/55 px-4 py-2 text-center text-[12.5px] font-medium text-white" role="status" aria-live="polite">
+                  {skipNote}
+                </p>
+              )}
+              {playbackError && (
+                <p className="mx-auto mt-3 w-fit flex-none rounded-2xl bg-black/45 px-4 py-3 text-center text-[13px] leading-relaxed text-white/85" role="alert">
+                  {playbackError}
+                </p>
+              )}
+
+              <div className="np-glass-card mt-5 flex-none rounded-[24px] px-6 pt-4 pb-4">
+                <div className="flex items-center gap-3">
+                  <span className="w-9 flex-none text-[12px] text-white/80 tabular-nums">{fmt(progress.t)}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(1, Math.floor(progress.d))}
+                    value={Math.floor(progress.t)}
+                    onChange={(e) => safeSeek(Number(e.target.value))}
+                    aria-label={`Seek in ${current.title}`}
+                    className="np-fader min-w-0 flex-1"
+                    style={{ "--fill": `${pct}%` } as CSSProperties}
+                  />
+                  <span className="w-9 flex-none text-right text-[12px] text-white/80 tabular-nums">{fmt(progress.d)}</span>
+                </div>
+                <div className="mt-2 flex items-center justify-between">
+                  <div className="np-seg-pill flex items-center rounded-full">
+                    <button
+                      type="button"
+                      onClick={toggleShuffle}
+                      aria-label={shuffle ? "Turn shuffle off" : "Turn shuffle on"}
+                      aria-pressed={shuffle}
+                      className={`np-press flex h-11 w-14 items-center justify-center rounded-l-full ${shuffle ? "text-white" : "text-white/60"}`}
+                    >
+                      <Icon d={P.shuffle} size={20} />
+                    </button>
+                    <span aria-hidden="true" className="h-6 w-px flex-none bg-white/25" />
+                    <button
+                      type="button"
+                      onClick={() => setRepeat((r) => ((r + 1) % 3) as 0 | 1 | 2)}
+                      aria-label={repeat === 0 ? "Repeat off — tap to repeat all" : repeat === 1 ? "Repeat all — tap to repeat one" : "Repeat one — tap to turn repeat off"}
+                      aria-pressed={repeat !== 0}
+                      className={`np-press flex h-11 w-14 items-center justify-center rounded-r-full ${repeat !== 0 ? "text-white" : "text-white/60"}`}
+                    >
+                      <Icon d={repeat === 2 ? P.repeatOne : P.repeat} size={20} />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-5">
+                    <button
+                      type="button"
+                      onClick={() => step(-1)}
+                      aria-label="Previous song"
+                      className="np-press flex h-12 w-12 items-center justify-center text-white"
+                    >
+                      <Icon d={P.prev} size={32} filled />
+                    </button>
+                    <MetalPlayButton playing={playing} onClick={togglePlayPause} />
+                    <button
+                      type="button"
+                      onClick={() => step(1)}
+                      aria-label="Next song"
+                      className="np-press flex h-12 w-12 items-center justify-center text-white"
+                    >
+                      <Icon d={P.next} size={32} filled />
+                    </button>
+                  </div>
+
+                  <div className="np-seg-pill flex items-center rounded-full">
+                    <button
+                      key={likedSet.has(current.videoId) ? "liked" : "unliked"}
+                      type="button"
+                      onClick={() => likeMutation.mutate(current)}
+                      aria-label={likedSet.has(current.videoId) ? `Remove ${current.title} from Liked Songs` : `Add ${current.title} to Liked Songs`}
+                      aria-pressed={likedSet.has(current.videoId)}
+                      className={`flex h-11 w-12 items-center justify-center rounded-l-full ${likedSet.has(current.videoId) ? "np-heart-pop text-[var(--silver)]" : "np-press text-white/85"}`}
+                    >
+                      <Icon d={P.heart} size={20} filled={likedSet.has(current.videoId)} />
+                    </button>
+                    <span aria-hidden="true" className="h-6 w-px flex-none bg-white/25" />
+                    <button
+                      type="button"
+                      onClick={() => setShowLyrics(true)}
+                      aria-label={`Show lyrics for ${current.title}`}
+                      className="np-press flex h-11 w-12 items-center justify-center text-white/80"
+                    >
+                      <Icon d={P.comment} size={20} />
+                    </button>
+                    <span aria-hidden="true" className="h-6 w-px flex-none bg-white/25" />
+                    <button
+                      type="button"
+                      onClick={() => setSleepMin(sleepMin === 0 ? 15 : sleepMin === 15 ? 30 : sleepMin === 30 ? 60 : 0)}
+                      aria-label={sleepMin > 0 ? `Sleep timer set to ${sleepMin} minutes — tap to change` : "Set a sleep timer"}
+                      aria-pressed={sleepMin > 0}
+                      className={`np-press relative flex h-11 w-12 items-center justify-center ${sleepMin > 0 ? "text-white" : "text-white/60"}`}
+                    >
+                      <Icon d={P.clock} size={20} />
+                      {sleepMin > 0 && <span className="absolute -top-0.5 -right-1 rounded-full bg-white px-1 text-[9px] font-bold text-black tabular-nums">{sleepMin}m</span>}
+                    </button>
+                    <span aria-hidden="true" className="h-6 w-px flex-none bg-white/25" />
+                    <button
+                      type="button"
+                      onClick={() => setShowQueue((s) => !s)}
+                      aria-label={showQueue ? "Hide queue" : "Show queue"}
+                      aria-pressed={showQueue}
+                      className={`np-press flex h-11 w-12 items-center justify-center rounded-r-full ${showQueue ? "text-white" : "text-white/80"}`}
+                    >
+                      <Icon d={P.list} size={20} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mx-auto mt-2 flex w-full max-w-[430px] flex-none items-start gap-3 px-2 text-white/90">
+                <span className="mt-[42px] flex-none">
+                  <Icon d={P.speakerLow} size={19} />
+                </span>
+                <PlayfulVolume value={volume} onChange={applySliderVolume} avatarSrc={smallThumb(current.thumbnail)} />
+                <span className="mt-[41px] flex-none">
+                  <Icon d={P.volume} size={20} />
+                </span>
+              </div>
+
+              {showQueue && (
+                <div className="glass glass-menu rise mt-4 max-h-[42vh] flex-none overflow-y-auto overscroll-contain rounded-[28px] p-2">
+                  <div className="flex flex-wrap items-center gap-2 px-2 pt-1 pb-2">
+                    <p className="text-[11px] tracking-[0.24em] text-white/55 uppercase tabular-nums">
+                      {stationName ? `Radio · ${stationName} · endless` : "Queue"}
+                      {queue.length > 1 ? ` · ${queue.length - qIndex - 1} up next` : ""}
+                    </p>
+                    <ShinyButton
+                      onClick={() => void addMoreSimilarSongs()}
+                      disabled={addingSimilar || !current}
+                      aria-label="Add more similar songs"
+                      aria-busy={addingSimilar}
+                      className="px-3 py-1 text-[11px] font-medium whitespace-nowrap disabled:opacity-60"
+                    >
+                      {addingSimilar ? "Adding similar songs…" : "Add more similar songs"}
+                    </ShinyButton>
+                    {queue.length > 1 && (
+                      <span className="ml-auto flex items-center">
+                        {clearArmed ? (
+                          <span className="flex items-center gap-2">
+                            <span className="text-[11px] text-white/70">Clear everything but the playing song?</span>
+                            <button
+                              type="button"
+                              onClick={clearQueue}
+                              className="rounded-full bg-[#f3f3f6] px-3 py-1 text-[11px] font-semibold text-[#232329] transition-transform duration-100 active:scale-[0.97]"
+                            >
+                              Clear
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setClearArmed(false)}
+                              className="glass-soft rounded-full px-3 py-1 text-[11px] text-white"
+                            >
+                              Keep
+                            </button>
+                          </span>
+                        ) : (
+                          <ShinyButton
+                            onClick={() => setClearArmed(true)}
+                            aria-label="Clear queue, keeping the song playing now"
+                            className="px-3 py-1 text-[11px] whitespace-nowrap"
+                          >
+                            Clear queue
+                          </ShinyButton>
+                        )}
+                      </span>
+                    )}
+                  </div>
+                  {addSimilarNote && (
+                    <p className="px-3 pb-2 text-[12px] text-[#e9e9ed]" role="status" aria-live="polite">
+                      {addSimilarNote}
+                    </p>
+                  )}
+                  <div className="space-y-0.5">
+                    {queue.map((t, i) => (
+                      <TrackRow
+                        key={qKeys[i] ?? `${t.videoId}-${i}`}
+                        track={t}
+                        isCurrent={i === qIndex}
+                        isPlaying={playing}
+                        isLiked={likedSet.has(t.videoId)}
+                        list={queue}
+                        onPlayTrack={(track) => {
+                          const i2 = queue.findIndex((x) => x.videoId === track.videoId);
+                          if (i2 === qIndex) togglePlayPause();
+                          else if (i2 >= 0) playAt(queue, i2);
+                        }}
+                        onToggleLikeTrack={onToggleLike}
+                        onPlayNextTrack={onPlayNext}
+                        onAddToQueueTrack={onAddToQueue}
+                        onAddToPlaylistTrack={onAddToPlaylist}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className={`relative z-10 mx-auto flex h-full w-full max-w-xl flex-col overflow-y-auto px-6 pb-[max(env(safe-area-inset-bottom),18px)] pt-[max(env(safe-area-inset-top),14px)] ${videoOnScreen ? "" : "lg:hidden"}`}>
             <div className="flex flex-none items-start justify-between">
               <button
                 type="button"
