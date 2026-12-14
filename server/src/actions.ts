@@ -2670,6 +2670,7 @@ async function buildSimilarTracks(
   // round-robin, with the seed artist capped at 3 total.
   const seenIds = new Set<string>([seed.videoId]);
   const perArtist = new Map<string, number>();
+  const seedKey = normName(seedArtist);
   const bucketOf = (candidates: Track[], max: number): Track[] => {
     const bucket: Track[] = [];
     for (const t of candidates) {
@@ -2677,7 +2678,16 @@ async function buildSimilarTracks(
       if (seenIds.has(t.videoId) || isStarterTrack(t)) continue;
       const key = normName(primaryArtist(t.artist));
       if ((perArtist.get(key) ?? 0) >= 3) continue;
+      // Bollywood credits list the composer first and the singer
+      // as a feature ("Pritam, Arijit Singh & …"), so capping by
+      // primary artist alone still lets the seed singer's voice
+      // fill the queue. Count every appearance of the seed
+      // artist anywhere in the credit, capped at 5 of the queue.
+      const seedAppears =
+        seedKey !== "" && key !== seedKey && normName(t.artist).includes(seedKey);
+      if (seedAppears && (perArtist.get(seedKey) ?? 0) >= 5) continue;
       perArtist.set(key, (perArtist.get(key) ?? 0) + 1);
+      if (seedAppears) perArtist.set(seedKey, (perArtist.get(seedKey) ?? 0) + 1);
       seenIds.add(t.videoId);
       bucket.push(t);
     }
@@ -2737,7 +2747,6 @@ async function buildSimilarTracks(
   // the seed searches without being the seed artist, ranked by
   // cross-search frequency (the same derivation the home feed
   // and Speed Dial use), then their own songs.
-  const seedKey = normName(seedArtist);
   const simScores = new Map<string, { name: string; score: number }>();
   for (const list of stage1) {
     const counted = new Set<string>();
@@ -4083,6 +4092,7 @@ export const Actions = {
       const inOut = new Set<string>();
       const inOutKeys = new Set<string>();
       const perArtist = new Map<string, number>();
+      const seedKey = normName(seedArtist);
       const bucketOf = (
         candidates: Track[],
         max: number,
@@ -4102,7 +4112,13 @@ export const Actions = {
           if (!usable || inOut.has(t.videoId) || inOutKeys.has(keyOf(t))) continue;
           const key = normName(primaryArtist(t.artist));
           if ((perArtist.get(key) ?? 0) >= 3) continue;
+          // Count seed-artist appearances anywhere in the credit
+          // (composer-first Bollywood listings), capped at 4 of 10.
+          const seedAppears =
+            seedKey !== "" && key !== seedKey && normName(t.artist).includes(seedKey);
+          if (seedAppears && (perArtist.get(seedKey) ?? 0) >= 4) continue;
           perArtist.set(key, (perArtist.get(key) ?? 0) + 1);
+          if (seedAppears) perArtist.set(seedKey, (perArtist.get(seedKey) ?? 0) + 1);
           inOut.add(t.videoId);
           inOutKeys.add(keyOf(t));
           bucket.push(t);
@@ -4169,7 +4185,6 @@ export const Actions = {
       // Tier 2 — similar artists: artists who keep appearing across
       // the seed searches without being the seed artist, ranked by
       // cross-search frequency, then their own songs.
-      const seedKey = normName(seedArtist);
       const simScores = new Map<string, { name: string; score: number }>();
       for (const list of stage1) {
         const counted = new Set<string>();

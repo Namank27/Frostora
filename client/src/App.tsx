@@ -9718,7 +9718,13 @@ export function App() {
             )}
 
             {showQueue && (
-              <div className="glass rise mt-4 flex-none rounded-[28px] p-2">
+              // glass-menu: dark 60%-opaque base under the frosted
+              // sheen, same fix as the More menu — plain .glass is
+              // near-transparent, so artist names washed out over
+              // the cover art / wallpaper behind the queue panel
+              // (Naman, 14 Dec 2026: "artist name in the queue are
+              // very faint").
+              <div className="glass glass-menu rise mt-4 flex-none rounded-[28px] p-2">
                 <div className="flex flex-wrap items-center gap-2 px-2 pt-1 pb-2">
                   <p className="text-[11px] tracking-[0.24em] text-white/55 uppercase tabular-nums">
                     {stationName ? `Radio · ${stationName} · endless` : "Queue"}
