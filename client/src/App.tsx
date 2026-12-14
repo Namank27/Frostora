@@ -7271,19 +7271,6 @@ export function App() {
         >
           <Icon d={P.grid} size={19} />
         </button>
-        {/* Video view entry — rendered ONLY when the playing
-            song has a verified official music video. No official
-            video → no button at all (never a dimmed placeholder
-            that would lead to a non-official upload). */}
-        {current && hasOfficialVideo && (
-          <button
-            type="button"
-            onClick={() => { setShowVideo(true); setExpanded(true); }}
-            aria-label={`Watch the official video for ${current.title}`}
-          >
-            <Icon d={P.video} size={19} />
-          </button>
-        )}
         <button
           type="button"
           onClick={() => goToLibrary("made")}
@@ -7307,15 +7294,6 @@ export function App() {
           className={tab === "search" && !openCard ? "is-active" : ""}
         >
           <Icon d={P.search} size={19} />
-        </button>
-        <button
-          type="button"
-          onClick={() => { setTab("glass"); setOpenCard(null); }}
-          aria-label="Liquid Glass Hero demo"
-          aria-current={tab === "glass" && !openCard ? "page" : undefined}
-          className={tab === "glass" && !openCard ? "is-active" : ""}
-        >
-          <Icon d={P.sparkle} size={19} />
         </button>
       </nav>
 
@@ -9422,7 +9400,7 @@ export function App() {
           type="button"
           onClick={() => setDesktopPanelOpen(true)}
           aria-label="Show Now Playing panel"
-          className="glass fixed right-5 bottom-24 z-40 hidden h-12 w-12 items-center justify-center rounded-full text-white lg:flex"
+          className="glass fixed right-5 bottom-24 z-[60] hidden h-12 w-12 items-center justify-center rounded-full text-white transition-transform duration-150 hover:scale-[1.06] active:scale-[0.94] lg:flex"
         >
           <Icon d={P.note} size={20} />
         </button>
