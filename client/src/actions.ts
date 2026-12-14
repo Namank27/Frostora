@@ -234,12 +234,8 @@ export interface AddTrackToPlaylistResponse {
   error: string | null;
 }
 
-export interface FeedbackResponse {
-  ok: boolean;
-}
-
 /**
- * The 30 server actions as a map of action name -> handler function,
+ * The server actions as a map of action name -> handler function,
  * matching the shape the ported server's `export const Actions` will
  * have. The fetch client in `api.ts` is typed from this map.
  */
@@ -301,5 +297,4 @@ export interface Actions {
   resetWallpaper: (args: Record<string, never>) => Promise<OkResponse>;
   getProfileStats: (args: { startMs: number }) => Promise<ProfileStatsResponse>;
   getCollection: (args: { browseId: string }) => Promise<CollectionResponse>;
-  submitFeedback: (args: { message: string }) => Promise<FeedbackResponse>;
 }

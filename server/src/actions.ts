@@ -2291,21 +2291,13 @@ async function artistSearchTotals(
   return { thumbnail, totalPlays };
 }
 
-/* ---------------- About-page feedback (Web3Forms) ----------------
-   The About page's Feedback pill posts through the submitFeedback
-   action so this access key never appears in the client bundle.
-   Web3Forms keys are form identifiers rather than account secrets,
-   but a key visible in shipped JS lets anyone on the internet send
-   unlimited fake "feedback" to the creator's inbox; server-side it
-   can only be used through this action, with its length cap and
-   cooldown. */
-// Read from the environment - never hardcode or commit this key.
-// When unset, submitFeedback returns { ok: false } without calling Web3Forms.
-const WEB3FORMS_ACCESS_KEY = process.env.WEB3FORMS_ACCESS_KEY ?? "";
-const FEEDBACK_COOLDOWN_MS = 10 * 1000;
-let lastFeedbackAtMs = 0;
-
-const feedbackResponse = z.object({ ok: z.boolean() });
+/* About-page feedback (Web3Forms) is sent by the client directly
+   (FeedbackPill in App.tsx): Web3Forms' free plan blocks
+   server-side sends, and its access key is a public-by-design
+   form identifier. The old server-side submitFeedback action was
+   dead code that always returned { ok: false } — removed in the
+   14 Dec 2026 security batch so the API surface only lists
+   actions that actually work. */
 
 const similarQueueResponse = z.object({
   tracks: z.array(trackSchema),
@@ -4843,46 +4835,6 @@ export const Actions = {
     },
   },
 
-  submitFeedback: {
-    description:
-      "Sends one About-page feedback note to the creator's email via Web3Forms. The Web3Forms access key lives ONLY here on the server — it is never shipped in the client bundle, where anyone could extract it and spam the form or impersonate the app. No sender email is collected or sent; the message is all that goes out. A short cooldown between sends keeps a stuck or scripted caller from flooding the inbox.",
-    request: z.object({ message: z.string().trim().min(1).max(2000) }),
-    response: feedbackResponse,
-    async handler(args: any, _ctx: ActionContext): Promise<z.infer<typeof feedbackResponse>> {
-      // No key configured (e.g. local dev without env) - fail closed
-      // without calling Web3Forms and without claiming the cooldown slot.
-      if (!WEB3FORMS_ACCESS_KEY) {
-        return { ok: false };
-      }
-      const now = Date.now();
-      if (now - lastFeedbackAtMs < FEEDBACK_COOLDOWN_MS) {
-        return { ok: false };
-      }
-      // Claim the slot before the network call so concurrent sends
-      // cannot slip past the cooldown together.
-      lastFeedbackAtMs = now;
-      try {
-        const res = await fetchUpstream("https://api.web3forms.com/submit", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({
-            access_key: WEB3FORMS_ACCESS_KEY,
-            subject: "New Frostora Feedback",
-            message: args.message,
-          }),
-        });
-        const data: unknown = await res.json().catch(() => null);
-        const ok =
-          res.ok &&
-          typeof data === "object" &&
-          data !== null &&
-          (data as { success?: unknown }).success === true;
-        return { ok };
-      } catch {
-        return { ok: false };
-      }
-    },
-  },
 };
 
 /** Map of action name -> handler function type. The client derives

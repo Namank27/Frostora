@@ -7,8 +7,13 @@
 // the result against its response schema — so a handler bug can never
 // leak a malformed payload to the client.
 //
-// Errors are plain Errors with clear messages; the HTTP layer maps
-// them to 400 (unknown action / bad args / bad device id) or 500.
+// Errors are plain Errors with short, generic messages (14 Dec 2026
+// security batch: an audit found the unknown-action error listed
+// every supported action — a free API map for an attacker — and
+// zod details leaked request schemas). The HTTP layer maps them
+// to 400 (unknown action / bad args / bad device id) or 500.
+// Handler-thrown user-facing messages (e.g. wallpaper errors) pass
+// through unchanged; only dispatcher-generated errors are generic.
 
 import { z } from "zod";
 import { Actions } from "./actions.js";
@@ -22,7 +27,7 @@ const DEVICE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 export function validateDeviceId(deviceId: unknown): string {
   if (typeof deviceId !== "string" || !DEVICE_ID_RE.test(deviceId)) {
-    throw new Error("Invalid deviceId: must be a string of 8-64 characters [A-Za-z0-9_-].");
+    throw new Error("Invalid deviceId.");
   }
   return deviceId;
 }
@@ -37,7 +42,7 @@ type ActionDef = {
 function lookupAction(action: string): ActionDef {
   const def = (Actions as unknown as Record<string, ActionDef>)[action];
   if (!def) {
-    throw new Error(`Unknown action: ${action}. Known actions: ${ACTION_NAMES.join(", ")}`);
+    throw new Error("Unknown action.");
   }
   return def;
 }
@@ -54,7 +59,7 @@ export async function handleAction(
     parsedArgs = def.request.parse(args);
   } catch (e) {
     if (e instanceof z.ZodError) {
-      throw new Error(`Invalid args for action ${action}: ${e.message}`);
+      throw new Error("Invalid args.");
     }
     throw e;
   }
@@ -69,7 +74,7 @@ export async function handleAction(
     return def.response.parse(result);
   } catch (e) {
     if (e instanceof z.ZodError) {
-      throw new Error(`Action ${action} returned an invalid response: ${e.message}`);
+      throw new Error("Action failed.");
     }
     throw e;
   }
