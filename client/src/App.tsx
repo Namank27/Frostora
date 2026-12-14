@@ -199,46 +199,6 @@ const P = {
   check: "M5 12.5l4.5 4.5L19 7.5",
 };
 
-/* Distinctive white starburst play/pause button, like the reference
-   player's scalloped white control. Pure SVG + transform — no blur,
-   no filters, so it stays cheap on the phone. */
-function BurstButton({
-  playing,
-  onClick,
-  label,
-  size = 72,
-}: {
-  playing: boolean;
-  onClick: () => void;
-  label: string;
-  size?: number;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={label}
-      className="relative flex flex-none items-center justify-center text-[#17171a] transition-transform duration-150 active:scale-[0.92]"
-      style={{ width: size, height: size }}
-    >
-      <svg
-        viewBox="0 0 100 100"
-        className="absolute inset-0 h-full w-full drop-shadow-[0_6px_18px_rgba(0,0,0,0.45)]"
-        aria-hidden="true"
-      >
-        <path
-          fill="#f4f4f6"
-          d="M50 1.5 57.5 10 68 4.8 72.3 15.6 83.7 13.4 84.9 25 95.6 26.4 93.2 37.5 101 44.5 94.8 52.8 99.5 61.5 90.4 66.6 91.9 77.8 81.2 79.6 79.3 90.7 68.4 89.2 63.6 99.2 54.4 93.6 46.8 100 41.9 91.4 31.4 94.8 27.8 84.6 17.2 86.4 14.8 75.4 5.6 76.6 6.6 65.2 1.5 66.5Z"
-          transform="scale(0.96) translate(2 2)"
-        />
-      </svg>
-      <span className="relative">
-        {playing ? <PauseIcon size={Math.round(size * 0.34)} /> : <Icon d={P.play} size={Math.round(size * 0.34)} filled />}
-      </span>
-    </button>
-  );
-}
-
 function PauseIcon({ size = 22 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -6161,6 +6121,41 @@ export function App() {
   const safeSeekRef = useRef(safeSeek);
   safeSeekRef.current = safeSeek;
 
+  /* Desktop keyboard shortcuts (PC batch, 14 Dec 2026): Space
+     play/pause, ←/→ seek 10s, ↑/↓ volume. Ignored while typing
+     in any field or when a slider/button has focus (those keep
+     their native keys), and only while a song is loaded. */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!currentRef.current || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
+      if (e.code === "Space") {
+        if (tag === "BUTTON") return;
+        e.preventDefault();
+        togglePlayPauseRef.current();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        safeSeekRef.current(Math.min(progressRef.current.d || 0, progressRef.current.t + 10));
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        safeSeekRef.current(Math.max(0, progressRef.current.t - 10));
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        applySliderVolume(Math.min(100, volumeRef.current + 5));
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        applySliderVolume(Math.max(0, volumeRef.current - 5));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // applySliderVolume is stable enough via volumeRef reads; the
+    // handler only needs the refs above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   /* ----- Media Session: the phone's own media controls -----
      Browsers expose NO API to read or set the phone's system
      volume, so on the WEB the in-app slider cannot move the
@@ -9179,35 +9174,104 @@ export function App() {
         )}
       </main>
 
-      {/* ----- desktop Now Playing panel (right column) ----- */}
+      {/* ----- desktop Now Playing panel (right column) -----
+          PC mini player (14 Dec 2026): the exact card from the
+          lyrics tab's desktop split (SimpMusic style) — frosted
+          np-glass-card, large art, title/artist left, thin
+          progress with elapsed / remaining, YouTube Music pill,
+          shuffle / prev / play / next / repeat. Naman picked this
+          over a custom card sample. Seek stays draggable (np-fader
+          styled to the same thin bar). Live lyric line and Open
+          full player kept below the card. */}
       {current && desktopPanelOpen && (
         <aside className="spatial-panel-right fixed top-0 right-0 bottom-0 z-40 hidden w-[360px] overflow-hidden lg:block" aria-label="Now Playing panel">
           <img src={smallThumb(current.thumbnail)} alt="" aria-hidden="true" decoding="async" className="pointer-events-none absolute inset-0 h-full w-full scale-150 object-cover opacity-40 blur-2xl" />
           <div className="pointer-events-none absolute inset-0 bg-[#101013]/65" aria-hidden="true" />
-          <div className="relative z-10 flex h-full flex-col overflow-y-auto px-6 py-6">
-            <div className="flex items-center justify-between">
+          <div className="relative z-10 flex h-full flex-col overflow-y-auto px-5 py-6">
+            <div className="flex flex-none items-center justify-between px-1">
               <p className="text-[11px] tracking-[0.24em] text-white/60 uppercase">Now Playing</p>
               <button
                 type="button"
                 onClick={() => setDesktopPanelOpen(false)}
                 aria-label="Hide Now Playing panel"
-                className="glass-soft flex h-9 w-9 items-center justify-center rounded-full text-white transition-transform duration-150 active:scale-[0.94]"
+                className="glass-soft flex h-9 w-9 items-center justify-center rounded-full text-white transition-transform duration-150 hover:scale-[1.06] active:scale-[0.94]"
               >
                 <Icon d={P.x} size={15} />
               </button>
             </div>
-            <div className="mt-5 flex-none">
-              <LiquidArt
+
+            <div className="np-glass-card rise mt-4 flex-none rounded-[30px] px-6 pt-6 pb-7">
+              <LargeArt
                 src={current.thumbnail}
-                visualKey={`${current.videoId}|s`}
-                dirRef={navDirRef}
                 alt={`Cover art for ${current.title}`}
-                playing={playing}
-                roundedClass="rounded-[18px]"
+                className={`living-art ${playing ? "is-playing" : "is-paused"} aspect-square w-full rounded-[16px] border border-white/15 object-cover object-center`}
               />
+              <p className="mt-5 truncate text-[20px] font-bold text-white">{current.title}</p>
+              <p className="truncate text-[14px] text-white/[0.78]">{current.artist}</p>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, Math.floor(progress.d))}
+                value={Math.floor(progress.t)}
+                onChange={(e) => safeSeek(Number(e.target.value))}
+                aria-label={`Seek in ${current.title}`}
+                className="np-fader mt-4 w-full"
+                style={{ "--fill": `${pct}%` } as CSSProperties}
+              />
+              <div className="mt-1.5 flex justify-between text-[11.5px] text-white/70 tabular-nums">
+                <span>{fmt(progress.t)}</span>
+                <span>-{fmt(Math.max(0, progress.d - progress.t))}</span>
+              </div>
+              <span className="np-seg-pill mt-3 inline-flex w-fit items-center rounded-full px-3 py-1 text-[11px] tracking-[0.14em] text-white/85 uppercase">
+                YouTube Music
+              </span>
+              <div className="mt-5 flex items-center justify-center gap-4">
+                <button
+                  type="button"
+                  onClick={toggleShuffle}
+                  aria-label={shuffle ? "Turn shuffle off" : "Turn shuffle on"}
+                  aria-pressed={shuffle}
+                  className={`np-press flex h-10 w-10 items-center justify-center rounded-full transition-colors duration-200 ${shuffle ? "text-white" : "text-white/55 hover:text-white"}`}
+                >
+                  <Icon d={P.shuffle} size={17} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => step(-1)}
+                  aria-label="Previous song"
+                  className="np-press flex h-11 w-11 items-center justify-center text-white"
+                >
+                  <Icon d={P.prev} size={22} filled />
+                </button>
+                <button
+                  type="button"
+                  onClick={togglePlayPause}
+                  aria-label={playing ? `Pause ${current.title}` : `Play ${current.title}`}
+                  aria-pressed={playing}
+                  className="np-press flex h-14 w-14 items-center justify-center text-white"
+                >
+                  {playing ? <PauseIcon size={30} /> : <Icon d={P.play} size={30} filled />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => step(1)}
+                  aria-label="Next song"
+                  className="np-press flex h-11 w-11 items-center justify-center text-white"
+                >
+                  <Icon d={P.next} size={22} filled />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRepeat((r) => ((r + 1) % 3) as 0 | 1 | 2)}
+                  aria-label={repeat === 0 ? "Repeat off — tap to repeat all" : repeat === 1 ? "Repeat all — tap to repeat this song" : "Repeat this song — tap to turn repeat off"}
+                  aria-pressed={repeat !== 0}
+                  className={`np-press flex h-10 w-10 items-center justify-center rounded-full transition-colors duration-200 ${repeat !== 0 ? "text-white" : "text-white/55 hover:text-white"}`}
+                >
+                  <Icon d={repeat === 2 ? P.repeatOne : P.repeat} size={17} />
+                </button>
+              </div>
             </div>
-            <p className="mt-5 truncate text-[19px] font-bold text-white">{current.title}</p>
-            <p className="truncate text-[13.5px] text-white/65">{current.artist}</p>
+
             {(() => {
               const d = panelLyrics.data;
               if (!d || (d.kind !== "synced" && d.kind !== "karaoke")) return null;
@@ -9217,50 +9281,16 @@ export function App() {
                 else break;
               }
               return txt ? (
-                <p className="mt-3 line-clamp-2 text-[14px] leading-relaxed font-medium text-white/85" aria-label="Current lyric line">
+                <p className="mt-4 line-clamp-2 flex-none px-1 text-[14px] leading-relaxed font-medium text-white/85" aria-label="Current lyric line">
                   {txt}
                 </p>
               ) : null;
             })()}
-            <div className="mt-5 h-[4px] overflow-hidden rounded-full bg-white/15">
-              <div className="h-full w-full origin-left bg-white transition-transform duration-300" style={{ transform: `scaleX(${pct / 100})` }} />
-            </div>
-            <div className="mt-1.5 flex justify-between text-[11.5px] text-white/60 tabular-nums">
-              <span>{fmt(progress.t)}</span>
-              <span>{fmt(progress.d)}</span>
-            </div>
-            <div className="mt-4 flex items-center justify-center gap-5">
-              <button
-                type="button"
-                onClick={() => step(-1)}
-                aria-label="Previous song"
-                className="glass-soft flex h-11 w-11 items-center justify-center rounded-full text-white transition-transform duration-150 active:scale-[0.92]"
-              >
-                <Icon d={P.prev} size={19} filled />
-              </button>
-              <BurstButton playing={playing} onClick={togglePlayPause} label={playing ? `Pause ${current.title}` : `Play ${current.title}`} size={58} />
-              <button
-                type="button"
-                onClick={() => step(1)}
-                aria-label="Next song"
-                className="glass-soft flex h-11 w-11 items-center justify-center rounded-full text-white transition-transform duration-150 active:scale-[0.92]"
-              >
-                <Icon d={P.next} size={19} filled />
-              </button>
-              <button
-                type="button"
-                onClick={() => likeMutation.mutate(current)}
-                aria-label={likedSet.has(current.videoId) ? `Remove ${current.title} from Liked Songs` : `Add ${current.title} to Liked Songs`}
-                aria-pressed={likedSet.has(current.videoId)}
-                className={`glass-soft flex h-11 w-11 items-center justify-center rounded-full transition-colors ${likedSet.has(current.videoId) ? "text-white" : "text-white/60"}`}
-              >
-                <Icon d={P.heart} size={18} filled={likedSet.has(current.videoId)} />
-              </button>
-            </div>
+
             <button
               type="button"
               onClick={() => setExpanded(true)}
-              className="glass mt-auto w-full rounded-full py-2.5 text-[12px] tracking-[0.16em] text-white uppercase transition-transform duration-150 active:scale-[0.98]"
+              className="glass mt-auto w-full flex-none rounded-full py-2.5 text-[12px] tracking-[0.16em] text-white uppercase transition-transform duration-150 hover:scale-[1.015] active:scale-[0.98]"
             >
               Open full player
             </button>
@@ -9471,7 +9501,13 @@ export function App() {
             </>
           )}
 
-          <div className="relative z-10 mx-auto flex h-full w-full max-w-xl flex-col overflow-y-auto px-6 pb-[max(env(safe-area-inset-bottom),18px)] pt-[max(env(safe-area-inset-top),14px)]">
+          {/* PC full player (14 Dec 2026): on lg the column is
+              sized to the viewport height and centred — cover,
+              card, volume and utility row fit one screen with no
+              page scroll (the phone column stretched tall and
+              scrolled on his laptop). Queue becomes a right-side
+              panel on lg instead of pushing the layout down. */}
+          <div className="relative z-10 mx-auto flex h-full w-full max-w-xl flex-col overflow-y-auto px-6 pb-[max(env(safe-area-inset-bottom),18px)] pt-[max(env(safe-area-inset-top),14px)] lg:max-w-3xl lg:justify-center lg:overflow-hidden lg:px-10 lg:py-6">
             <div className="flex flex-none items-start justify-between">
               <button
                 type="button"
@@ -9547,7 +9583,7 @@ export function App() {
                   Next / Previous melts one poster's melt into
                   the next, wave front running with the switch
                   direction. */}
-              <div className={videoOnScreen ? "hidden" : "mx-auto w-[min(84vw,380px)]"}>
+              <div className={videoOnScreen ? "hidden" : "mx-auto w-[min(84vw,380px)] lg:w-[min(36vh,340px)]"}>
                 <LiquidArt
                   src={posterSrc}
                   visualKey={posterKey}
@@ -9724,7 +9760,7 @@ export function App() {
               // the cover art / wallpaper behind the queue panel
               // (Naman, 14 Dec 2026: "artist name in the queue are
               // very faint").
-              <div className="glass glass-menu rise mt-4 flex-none rounded-[28px] p-2">
+              <div className="glass glass-menu rise mt-4 flex-none rounded-[28px] p-2 lg:absolute lg:top-20 lg:right-6 lg:bottom-6 lg:z-20 lg:mt-0 lg:w-[380px] lg:overflow-y-auto">
                 <div className="flex flex-wrap items-center gap-2 px-2 pt-1 pb-2">
                   <p className="text-[11px] tracking-[0.24em] text-white/55 uppercase tabular-nums">
                     {stationName ? `Radio · ${stationName} · endless` : "Queue"}
