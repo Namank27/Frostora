@@ -13,5 +13,16 @@ export default defineConfig({
   },
   build: {
     outDir: "dist",
+    // Split vendor code into its own chunks: the browser parses them
+    // in parallel and caches them across app updates, so repeat
+    // visits only re-download the app chunk.
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          react: ["react", "react-dom"],
+          query: ["@tanstack/react-query"],
+        },
+      },
+    },
   },
 });

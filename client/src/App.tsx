@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { lazy, Suspense, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, getProfileName, setProfileName, type ApiResponse } from "./api";
@@ -14,8 +14,8 @@ import {
   watchNativeVolume,
 } from "./nativeAudio";
 import { FIELDS } from "./fields";
-import LiquidGlassHeroDemo from "./components/liquid-glass-hero-demo";
-import TextGenerateEffectDemo from "./components/text-generate-effect-demo";
+const LiquidGlassHeroDemo = lazy(() => import("./components/liquid-glass-hero-demo"));
+const TextGenerateEffectDemo = lazy(() => import("./components/text-generate-effect-demo"));
 import DemoOne from "./components/demo";
 import { ShinyButton } from "./components/ui/shiny-button";
 import { LiquidMetalButton } from "./shaders/liquid-metal-button/LiquidMetalButton";
@@ -5620,9 +5620,13 @@ export function App() {
           }
         }
 
-        setProgress((prev) =>
-          Math.floor(prev.t) !== Math.floor(t) || Math.abs(prev.d - d) > 0.5 ? { t, d } : prev,
-        );
+        // No UI ticking while hidden: background playback keeps
+        // going, the bars catch up on the next visible tick.
+        if (!document.hidden) {
+          setProgress((prev) =>
+            Math.floor(prev.t) !== Math.floor(t) || Math.abs(prev.d - d) > 0.5 ? { t, d } : prev,
+          );
+        }
       } catch {
         // The player object throws while it is being destroyed /
         // rebuilt (host fallback swap). Skip the tick — the next
@@ -7487,7 +7491,7 @@ export function App() {
             <span className="text-[11px] tracking-[0.18em] text-[var(--dim)] uppercase">Aceternity · Liquid Glass</span>
           </div>
           <div className="overflow-hidden rounded-[28px]">
-            <LiquidGlassHeroDemo />
+            <Suspense fallback={null}><LiquidGlassHeroDemo /></Suspense>
           </div>
           <div className="mt-4 overflow-hidden rounded-[28px] bg-[#101014] px-6 pt-2 pb-8">
             <p className="mt-4 text-[11px] tracking-[0.18em] text-[var(--dim)] uppercase">Aceternity · Text Generate Effect</p>
@@ -7495,7 +7499,7 @@ export function App() {
                 scheme; this view is a dark panel, so pin them to
                 the source's dark-scheme white. */}
             <div className="[&_span]:text-white">
-              <TextGenerateEffectDemo />
+              <Suspense fallback={null}><TextGenerateEffectDemo /></Suspense>
             </div>
             <p className="mt-5 text-[13px] leading-relaxed text-[var(--dim)]">
               The same effect now generates each lyrics line word by word as it becomes the active line.
