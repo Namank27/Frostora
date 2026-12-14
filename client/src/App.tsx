@@ -7347,7 +7347,7 @@ export function App() {
         aria-hidden={!videoVisible || activeSlotB}
         className={
           videoVisible && !activeSlotB
-            ? "fixed left-1/2 top-[86px] z-[70] aspect-video w-[min(92vw,560px)] -translate-x-1/2 overflow-hidden rounded-2xl bg-black shadow-2xl"
+            ? "fixed left-1/2 top-[86px] z-[70] aspect-video w-[min(92vw,560px)] -translate-x-1/2 overflow-hidden rounded-2xl bg-black shadow-2xl lg:top-[104px] lg:w-[min(68vw,840px)] lg:rounded-[20px]"
             : "pointer-events-none fixed top-0 left-[-10000px] z-0 h-[180px] w-[320px] overflow-hidden"
         }
       />
@@ -7356,7 +7356,7 @@ export function App() {
         aria-hidden={!videoVisible || !activeSlotB}
         className={
           videoVisible && activeSlotB
-            ? "fixed left-1/2 top-[86px] z-[70] aspect-video w-[min(92vw,560px)] -translate-x-1/2 overflow-hidden rounded-2xl bg-black shadow-2xl"
+            ? "fixed left-1/2 top-[86px] z-[70] aspect-video w-[min(92vw,560px)] -translate-x-1/2 overflow-hidden rounded-2xl bg-black shadow-2xl lg:top-[104px] lg:w-[min(68vw,840px)] lg:rounded-[20px]"
             : "pointer-events-none fixed top-0 left-[-10000px] z-0 h-[180px] w-[320px] overflow-hidden"
         }
       />
@@ -9630,7 +9630,7 @@ export function App() {
               bar at the bottom. Same features and icons as the
               phone player — layout only, lg only. Video mode
               falls back to the column below. */}
-          {!videoOnScreen && (
+          {(
             <div className="relative z-10 mx-auto hidden h-full w-full max-w-5xl flex-col overflow-y-auto overscroll-contain px-10 py-6 lg:flex">
               <div className="flex flex-none items-start justify-between">
                 <button
@@ -9647,9 +9647,10 @@ export function App() {
                 {hasOfficialVideo ? (
                   <button
                     type="button"
-                    onClick={() => requestModeSwitch(true)}
-                    aria-label="Switch to video — keeps your place in the song"
-                    className="glass-soft flex h-10 w-10 items-center justify-center rounded-full text-white/60 transition-transform duration-150 hover:scale-[1.06] active:scale-[0.94]"
+                    onClick={() => requestModeSwitch(!showVideo)}
+                    aria-label={showVideo ? "Switch to song only — keeps your place in the song" : "Switch to video — keeps your place in the song"}
+                    aria-pressed={showVideo}
+                    className={`glass-soft flex h-10 w-10 items-center justify-center rounded-full transition-transform duration-150 hover:scale-[1.06] active:scale-[0.94] ${showVideo ? "text-white" : "text-white/60"}`}
                   >
                     <Icon d={P.cast} size={20} />
                   </button>
@@ -9658,6 +9659,9 @@ export function App() {
                 )}
               </div>
 
+              {videoOnScreen ? (
+                <div className="mx-auto mt-2 aspect-video w-[min(68vw,840px)] flex-none" aria-hidden="true" />
+              ) : (
               <div className="mt-2 flex flex-1 items-center gap-12">
                 <div className="w-[min(38vh,340px)] flex-none">
                   <LiquidArt
@@ -9712,6 +9716,25 @@ export function App() {
                   })()}
                 </div>
               </div>
+              )}
+
+              {showVideo && officialVideo.isFetching && !officialVideo.data && (
+                <p className="rise mx-auto mt-3 w-fit flex-none rounded-full bg-black/45 px-4 py-2 text-center text-[12.5px] text-white/85" role="status">
+                  Finding the official video…
+                </p>
+              )}
+              {showVideo && officialVideo.data?.status === "none" && (
+                <p className="rise mx-auto mt-3 w-fit flex-none rounded-full bg-black/45 px-4 py-2 text-center text-[12.5px] text-white/85" role="status">
+                  {officialVideo.data.error
+                    ? "Couldn't check for an official video right now — playing the audio."
+                    : "No official video for this song — playing the audio."}
+                </p>
+              )}
+              {videoOnScreen && officialVideo.data?.skipSource && (
+                <p className="rise mx-auto mt-3 w-fit flex-none rounded-full bg-black/45 px-4 py-2 text-center text-[12.5px] text-white/85" role="status">
+                  Music only — non-music intro &amp; outro will be skipped.
+                </p>
+              )}
 
               <div className="mt-4 flex-none text-center">
                 <h2 className="truncate text-[28px] font-extrabold tracking-[0.03em] text-white uppercase">{current.title}</h2>
@@ -9921,7 +9944,7 @@ export function App() {
             </div>
           )}
 
-          <div className={`relative z-10 mx-auto flex h-full w-full max-w-xl flex-col overflow-y-auto px-6 pb-[max(env(safe-area-inset-bottom),18px)] pt-[max(env(safe-area-inset-top),14px)] ${videoOnScreen ? "" : "lg:hidden"}`}>
+          <div className={`relative z-10 mx-auto flex h-full w-full max-w-xl flex-col overflow-y-auto px-6 pb-[max(env(safe-area-inset-bottom),18px)] pt-[max(env(safe-area-inset-top),14px)] lg:hidden`}>
             <div className="flex flex-none items-start justify-between">
               <button
                 type="button"
