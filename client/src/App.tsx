@@ -9268,12 +9268,10 @@ export function App() {
             <div className="glass mt-7 rounded-[28px] p-6">
               <h3 className="font-display text-[20px]">About the app</h3>
               <p className="mt-3 text-[14.5px] leading-relaxed text-[var(--text)]">
-                Frostora is a phone-first music app that streams live from YouTube Music — search any song and play it in full, right
-                here. No songs are stored in the app; everything plays live.
-              </p>
-              <p className="mt-3 text-[14.5px] leading-relaxed text-[var(--text)]">
-                The name blends <em>frost</em> and <em>aura</em> — the faceted ice crystal with a sound wave inside is its mark, and the
-                frosted-glass look runs through every screen.
+                Frostora streams the full YouTube Music library, ad-free and in full — search anything, play it instantly. Karaoke
+                lyrics that follow every word, a DJ mix that blends songs like a real DJ, endless Radio stations for every mood, and
+                your own playlists, liked songs and listening stats. No downloads, no storage — everything plays live, wrapped in
+                frosted glass.
               </p>
             </div>
 
