@@ -9624,7 +9624,7 @@ export function App() {
               page scroll (the phone column stretched tall and
               scrolled on his laptop). Queue becomes a right-side
               panel on lg instead of pushing the layout down. */}
-          <div className="relative z-10 mx-auto flex h-full w-full max-w-xl flex-col overflow-y-auto px-6 pb-[max(env(safe-area-inset-bottom),18px)] pt-[max(env(safe-area-inset-top),14px)] lg:max-w-3xl lg:justify-center lg:overflow-hidden lg:px-10 lg:py-6">
+          <div className="relative z-10 mx-auto flex h-full w-full max-w-xl flex-col overflow-y-auto px-6 pb-[max(env(safe-area-inset-bottom),18px)] pt-[max(env(safe-area-inset-top),14px)]">
             <div className="flex flex-none items-start justify-between">
               <button
                 type="button"
@@ -9700,7 +9700,7 @@ export function App() {
                   Next / Previous melts one poster's melt into
                   the next, wave front running with the switch
                   direction. */}
-              <div className={videoOnScreen ? "hidden" : "mx-auto w-[min(84vw,380px)] lg:w-[min(36vh,340px)]"}>
+              <div className={videoOnScreen ? "hidden" : "mx-auto w-[min(84vw,380px)]"}>
                 <LiquidArt
                   src={posterSrc}
                   visualKey={posterKey}
@@ -9877,7 +9877,7 @@ export function App() {
               // the cover art / wallpaper behind the queue panel
               // (Naman, 14 Dec 2026: "artist name in the queue are
               // very faint").
-              <div className="glass glass-menu rise mt-4 flex-none rounded-[28px] p-2 lg:absolute lg:top-20 lg:right-6 lg:bottom-6 lg:z-20 lg:mt-0 lg:w-[380px] lg:overflow-y-auto">
+              <div className="glass glass-menu rise mt-4 flex-none rounded-[28px] p-2">
                 <div className="flex flex-wrap items-center gap-2 px-2 pt-1 pb-2">
                   <p className="text-[11px] tracking-[0.24em] text-white/55 uppercase tabular-nums">
                     {stationName ? `Radio · ${stationName} · endless` : "Queue"}
