@@ -9285,7 +9285,7 @@ export function App() {
         <aside className="spatial-panel-right fixed top-0 right-0 bottom-0 z-40 hidden w-[360px] overflow-hidden lg:block" aria-label="Now Playing panel">
           <img src={smallThumb(current.thumbnail)} alt="" aria-hidden="true" decoding="async" className="pointer-events-none absolute inset-0 h-full w-full scale-150 object-cover opacity-40 blur-2xl" />
           <div className="pointer-events-none absolute inset-0 bg-[#101013]/65" aria-hidden="true" />
-          <div className="relative z-10 flex h-full flex-col overflow-y-auto px-5 py-6">
+          <div className="relative z-10 flex h-full flex-col overflow-hidden px-5 py-4">
             <div className="flex flex-none items-center justify-between px-1">
               <p className="text-[11px] tracking-[0.24em] text-white/60 uppercase">Now Playing</p>
               <button
@@ -9298,13 +9298,13 @@ export function App() {
               </button>
             </div>
 
-            <div className="np-glass-card rise mt-4 flex-none rounded-[30px] px-6 pt-6 pb-7">
+            <div className="np-glass-card rise mt-3 flex-none rounded-[30px] px-5 pt-5 pb-5">
               <LargeArt
                 src={current.thumbnail}
                 alt={`Cover art for ${current.title}`}
-                className={`living-art ${playing ? "is-playing" : "is-paused"} aspect-square w-full rounded-[16px] border border-white/15 object-cover object-center`}
+                className={`living-art ${playing ? "is-playing" : "is-paused"} mx-auto aspect-square w-[min(100%,32vh)] rounded-[16px] border border-white/15 object-cover object-center`}
               />
-              <p className="mt-5 truncate text-[20px] font-bold text-white">{current.title}</p>
+              <p className="mt-4 truncate text-[18px] font-bold text-white">{current.title}</p>
               <p className="truncate text-[14px] text-white/[0.78]">{current.artist}</p>
               <input
                 type="range"
@@ -9313,17 +9313,17 @@ export function App() {
                 value={Math.floor(progress.t)}
                 onChange={(e) => safeSeek(Number(e.target.value))}
                 aria-label={`Seek in ${current.title}`}
-                className="np-fader mt-4 w-full"
+                className="np-fader mt-3 w-full"
                 style={{ "--fill": `${pct}%` } as CSSProperties}
               />
               <div className="mt-1.5 flex justify-between text-[11.5px] text-white/70 tabular-nums">
                 <span>{fmt(progress.t)}</span>
                 <span>-{fmt(Math.max(0, progress.d - progress.t))}</span>
               </div>
-              <span className="np-seg-pill mt-3 inline-flex w-fit items-center rounded-full px-3 py-1 text-[11px] tracking-[0.14em] text-white/85 uppercase">
+              <span className="np-seg-pill mt-2.5 inline-flex w-fit items-center rounded-full px-3 py-1 text-[11px] tracking-[0.14em] text-white/85 uppercase">
                 YouTube Music
               </span>
-              <div className="mt-5 flex items-center justify-center gap-4">
+              <div className="mt-4 flex items-center justify-center gap-4">
                 <button
                   type="button"
                   onClick={toggleShuffle}
