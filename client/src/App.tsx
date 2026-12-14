@@ -7919,7 +7919,120 @@ export function App() {
                   its top-left (reference screenshot). Tapping the
                   badge plays the collection — or pauses it when it
                   is the one currently playing. */}
-              <div className="relative mx-auto mt-4 aspect-square w-full max-w-[380px]">
+              {/* PC playlist header (14 Dec 2026, Naman's YouTube
+                  Music reference): cover left, PLAYLIST label + big
+                  title + meta + icon row right, songs immediately
+                  below — no scrolling to reach any icon. lg only;
+                  the phone header below is untouched (lg:hidden). */}
+              <div className="mt-2 hidden items-end gap-7 lg:flex">
+                <div className="relative aspect-square w-[220px] flex-none">
+                  {openCard.thumbnail ? (
+                    <LargeArt src={openCard.thumbnail} alt="" className="spatial-art h-full w-full rounded-[16px] object-cover object-center shadow-[0_24px_50px_rgba(0,0,0,0.45)]" />
+                  ) : (
+                    <div className="metal spatial-art h-full w-full rounded-[16px]" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 pb-1">
+                  <p className="text-[11px] font-semibold tracking-[0.22em] text-white/60 uppercase">
+                    {openCard.kind === "album" ? "Album" : "Playlist"}
+                  </p>
+                  <h1 className="mt-1.5 truncate text-[44px] leading-[1.05] font-bold tracking-[-0.02em]">
+                    {collection.data?.title || openCard.title}
+                  </h1>
+                  <p className="mt-2.5 text-[13.5px] text-white/65">
+                    {openIsUserPlaylist ? "Your Library" : "YouTube Music"}
+                    {collection.data?.subtitle || openCard.subtitle ? ` · ${collection.data?.subtitle || openCard.subtitle}` : ""}
+                    {collection.isSuccess && collection.data.tracks.length > 0
+                      ? ` · ${collection.data.tracks.length} ${collection.data.tracks.length === 1 ? "song" : "songs"}${(() => {
+                          const totalSec = collection.data.tracks.reduce((a, t) => a + parseDur(t.duration), 0);
+                          if (totalSec <= 0) return "";
+                          const label =
+                            totalSec >= 3600
+                              ? `${Math.floor(totalSec / 3600)} hour${Math.floor(totalSec / 3600) === 1 ? "" : "s"}, ${Math.round((totalSec % 3600) / 60)} minutes`
+                              : `${Math.max(1, Math.round(totalSec / 60))} minutes`;
+                          return ` · ${label}`;
+                        })()}`
+                      : ""}
+                  </p>
+                  {collection.data?.description && (
+                    <p className="mt-1.5 line-clamp-2 max-w-[560px] text-[13.5px] leading-relaxed text-white/55">
+                      {collection.data.description}
+                    </p>
+                  )}
+                  {collection.isSuccess && !collection.data.error && collection.data.tracks.length > 0 && (
+                    <div className="mt-4 flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (current && collection.data.tracks.some((t) => t.videoId === current.videoId)) togglePlayPause();
+                          else playAt(sortedCollectionTracks, 0);
+                        }}
+                        aria-label={
+                          current && collection.data.tracks.some((t) => t.videoId === current.videoId)
+                            ? playing
+                              ? `Pause ${openCard.title}`
+                              : `Resume ${openCard.title}`
+                            : `Play ${openCard.title}`
+                        }
+                        className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-[#17171a] shadow-[0_10px_26px_rgba(0,0,0,0.4)] transition-transform duration-150 hover:scale-[1.06] active:scale-[0.94]"
+                      >
+                        {current && collection.data.tracks.some((t) => t.videoId === current.videoId) && playing ? (
+                          <PauseIcon size={18} />
+                        ) : (
+                          <Icon d={P.play} size={18} filled />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => playShuffled(sortedCollectionTracks)}
+                        aria-label={`Shuffle play ${openCard.title}`}
+                        className="glass-soft flex h-11 w-11 items-center justify-center rounded-full text-white transition-transform duration-150 hover:scale-[1.06] active:scale-[0.94]"
+                      >
+                        <Icon d={P.shuffle} size={18} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => likeAllTracks(collection.data.tracks)}
+                        aria-label={`Save all songs in ${openCard.title} to Liked Songs`}
+                        aria-pressed={collection.data.tracks.every((t) => likedSet.has(t.videoId))}
+                        className={`glass-soft flex h-11 w-11 items-center justify-center rounded-full transition-transform duration-150 hover:scale-[1.06] active:scale-[0.94] ${collection.data.tracks.every((t) => likedSet.has(t.videoId)) ? "text-[var(--accent)]" : "text-white"}`}
+                      >
+                        <Icon d={P.heart} size={18} filled={collection.data.tracks.every((t) => likedSet.has(t.videoId))} />
+                      </button>
+                      {!openIsUserPlaylist && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const url = openCard.id.startsWith("VL")
+                              ? `https://music.youtube.com/playlist?list=${openCard.id.slice(2)}`
+                              : `https://music.youtube.com/browse/${openCard.id}`;
+                            if (navigator.share) {
+                              void navigator.share({ title: collection.data.title || openCard.title, url }).catch(() => {});
+                            } else {
+                              window.open(url, "_blank", "noopener,noreferrer");
+                            }
+                          }}
+                          aria-label={`Share ${openCard.title}`}
+                          className="glass-soft flex h-11 w-11 items-center justify-center rounded-full text-white transition-transform duration-150 hover:scale-[1.06] active:scale-[0.94]"
+                        >
+                          <Icon d={P.share} size={18} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setListMenuOpen((v) => !v)}
+                        aria-label={`More options for ${openCard.title}`}
+                        aria-expanded={listMenuOpen}
+                        className="glass-soft flex h-11 w-11 items-center justify-center rounded-full text-white transition-transform duration-150 hover:scale-[1.06] active:scale-[0.94]"
+                      >
+                        <Icon d={P.dotsV} size={18} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="relative mx-auto mt-4 aspect-square w-full max-w-[380px] lg:hidden">
                 {openCard.thumbnail ? (
                   <LargeArt src={openCard.thumbnail} alt="" className="spatial-art h-full w-full rounded-[24px] object-cover object-center" />
                 ) : (
@@ -7951,17 +8064,17 @@ export function App() {
                 )}
               </div>
 
-              <h1 className="mt-5 text-center text-[27px] leading-tight font-bold tracking-[-0.01em]">
+              <h1 className="mt-5 text-center text-[27px] leading-tight font-bold tracking-[-0.01em] lg:hidden">
                 {collection.data?.title || openCard.title}
               </h1>
-              <p className="mt-1 text-center text-[13px] text-white/60">
+              <p className="mt-1 text-center text-[13px] text-white/60 lg:hidden">
                 {openIsUserPlaylist ? "Your Library" : "YouTube Music"} · {openCard.kind === "album" ? "Album" : "Playlist"}
                 {collection.data?.subtitle || openCard.subtitle ? ` · ${collection.data?.subtitle || openCard.subtitle}` : ""}
               </p>
 
               {/* Count + total duration pill: "3 songs • 9m" */}
               {collection.isSuccess && collection.data.tracks.length > 0 && (
-                <div className="mt-3 flex justify-center">
+                <div className="mt-3 flex justify-center lg:hidden">
                   <span className="glass-soft rounded-full px-3.5 py-1.5 text-[13px] text-[var(--text)] tabular-nums">
                     {collection.data.tracks.length} {collection.data.tracks.length === 1 ? "song" : "songs"}
                     {(() => {
@@ -7980,7 +8093,7 @@ export function App() {
               {collection.isSuccess && !collection.data.error && collection.data.tracks.length > 0 && (
                 <>
                   {/* Row 1: Save (heart) · frosted-white Play · Share */}
-                  <div className="mx-auto mt-3 flex max-w-[520px] items-center gap-2.5">
+                  <div className="mx-auto mt-3 flex max-w-[520px] items-center gap-2.5 lg:hidden">
                     <button
                       type="button"
                       onClick={() => likeAllTracks(collection.data.tracks)}
@@ -8022,7 +8135,7 @@ export function App() {
                   </div>
 
                   {/* Row 2: Save on YouTube Music · Shuffle · More */}
-                  <div className="mx-auto mt-2.5 flex max-w-[520px] items-center gap-2.5">
+                  <div className="mx-auto mt-2.5 flex max-w-[520px] items-center gap-2.5 lg:hidden">
                     {!openIsUserPlaylist && (
                       <a
                         href={
@@ -8063,7 +8176,7 @@ export function App() {
               )}
 
               {collection.data?.description && (
-                <p className="mx-auto mt-4 max-w-[420px] text-center text-[14px] leading-relaxed text-[var(--dim)]">
+                <p className="mx-auto mt-4 max-w-[420px] text-center text-[14px] leading-relaxed text-[var(--dim)] lg:hidden">
                   {collection.data.description}
                 </p>
               )}
@@ -8104,7 +8217,13 @@ export function App() {
                 <p className="pt-10 text-center text-sm text-[var(--dim)]">No playable tracks found in this {openCard.kind}.</p>
               )}
               {collection.isSuccess && collection.data.tracks.length > 0 && (
-                <div className="stagger mt-5 space-y-2">
+                <>
+                <div className="mt-6 hidden items-center gap-3 border-b border-white/[0.08] px-2 pb-2 text-[11px] tracking-[0.14em] text-white/45 uppercase lg:flex" aria-hidden="true">
+                  <span className="w-6 flex-none">#</span>
+                  <span className="flex-1">Title</span>
+                  <span className="w-20 flex-none text-right">Duration</span>
+                </div>
+                <div className="stagger mt-5 space-y-2 lg:mt-2">
                   {filterTracks(sortedCollectionTracks).map((t) => (
                     <TrackRow
                       key={t.videoId}
@@ -8125,6 +8244,7 @@ export function App() {
                     <p className="pt-6 text-center text-sm text-[var(--dim)]">No songs here match “{listFilter}”.</p>
                   )}
                 </div>
+                </>
               )}
             </div>
           </section>
