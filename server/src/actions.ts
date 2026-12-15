@@ -9,7 +9,7 @@
 // Liked Songs (liked_tracks table) and the listening history.
 
 import { z } from "zod";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { LibSQLDatabase } from "drizzle-orm/libsql";
 import * as schema from "./schema.js";
 import type { BlobStore } from "./blobs.js";
@@ -2821,7 +2821,234 @@ async function buildSimilarTracks(
   };
 }
 
+
+/* ---------------- Listen Together rooms ----------------
+   Ephemeral sync rooms: one row per room in listen_rooms, created
+   lazily (no migration — table is disposable, rooms expire after
+   30 min without a heartbeat). State is the controller's playback
+   snapshot {track, queue, qIndex, positionSec, playing, sentAt};
+   version increments on every control update so guests can tell a
+   real change from a heartbeat. Membership is by deviceId (same
+   self-asserted identity as the rest of the app). */
+const ROOM_TTL_MS = 30 * 60 * 1000;
+const roomStateSchema = z.object({
+  track: trackInputSchema.nullable(),
+  queue: z.array(trackInputSchema).max(50),
+  qIndex: z.number().int().min(0).max(49),
+  positionSec: z.number().min(0).max(86400),
+  playing: z.boolean(),
+  sentAt: z.number(),
+});
+const roomResponse = z.object({
+  ok: z.boolean(),
+  error: z.string().nullable(),
+  code: z.string().nullable(),
+  isHost: z.boolean(),
+  allowGuests: z.boolean(),
+  members: z.array(z.object({ name: z.string(), isHost: z.boolean(), isMe: z.boolean() })),
+  state: roomStateSchema.nullable(),
+  version: z.number(),
+  updatedByMe: z.boolean(),
+  ended: z.boolean(),
+  pending: z.boolean(),
+  autoApprove: z.boolean(),
+  pendingMembers: z.array(z.object({ name: z.string(), deviceId: z.string() })),
+});
+type RoomRow = { code: string; host_device: string; allow_guests: number; state_json: string; guests_json: string; version: number; updated_at: number; updated_by: string; auto_approve: number; pending_json: string };
+let roomsTableReady = false;
+async function ensureRoomsTable(ctx: ActionContext) {
+  if (roomsTableReady) return;
+  await ctx.db.run(sql`CREATE TABLE IF NOT EXISTS listen_rooms (code TEXT PRIMARY KEY, host_device TEXT NOT NULL, allow_guests INTEGER NOT NULL DEFAULT 0, state_json TEXT NOT NULL DEFAULT '{}', guests_json TEXT NOT NULL DEFAULT '[]', version INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, updated_by TEXT NOT NULL DEFAULT '', auto_approve INTEGER NOT NULL DEFAULT 0, pending_json TEXT NOT NULL DEFAULT '[]')`);
+  for (const col of ["auto_approve INTEGER NOT NULL DEFAULT 0", "pending_json TEXT NOT NULL DEFAULT '[]'"]) {
+    try { await ctx.db.run(sql.raw(`ALTER TABLE listen_rooms ADD COLUMN ${col}`)); } catch { /* already exists */ }
+  }
+  roomsTableReady = true;
+}
+async function loadRoom(ctx: ActionContext, code: string): Promise<RoomRow | null> {
+  await ensureRoomsTable(ctx);
+  const rows = await ctx.db.all<RoomRow>(sql`SELECT * FROM listen_rooms WHERE code = ${code}`);
+  const row = rows[0] ?? null;
+  if (row && Date.now() - row.updated_at > ROOM_TTL_MS) {
+    await ctx.db.run(sql`DELETE FROM listen_rooms WHERE code = ${code}`);
+    return null;
+  }
+  return row;
+}
+function roomView(ctx: ActionContext, row: RoomRow) {
+  let guests: { deviceId: string; name: string }[] = [];
+  try { guests = JSON.parse(row.guests_json); } catch { guests = []; }
+  let state: z.infer<typeof roomStateSchema> | null = null;
+  try { const parsed = roomStateSchema.safeParse(JSON.parse(row.state_json)); if (parsed.success) state = parsed.data; } catch { state = null; }
+  return {
+    ok: true, error: null, code: row.code,
+    isHost: row.host_device === ctx.deviceId,
+    allowGuests: row.allow_guests === 1,
+    members: guests.map((g) => ({ name: g.name, isHost: g.deviceId === row.host_device, isMe: g.deviceId === ctx.deviceId })),
+    state, version: row.version, updatedByMe: row.updated_by === ctx.deviceId, ended: false,
+    pending: false, autoApprove: row.auto_approve === 1,
+    pendingMembers: row.host_device === ctx.deviceId ? parseGuests(row.pending_json) : [],
+  };
+}
+const roomGone = (error: string) => ({ ok: false, error, code: null, isHost: false, allowGuests: false, members: [], state: null, version: 0, updatedByMe: false, ended: true, pending: false, autoApprove: false, pendingMembers: [] as { name: string; deviceId: string }[] });
+function parseGuests(json: string): { deviceId: string; name: string }[] {
+  try { const v = JSON.parse(json); return Array.isArray(v) ? v : []; } catch { return []; }
+}
+const roomCodeSchema = z.string().trim().toUpperCase().regex(/^[A-Z]{6}$/);
+const roomNameSchema = z.string().trim().min(1).max(40).default("Guest");
+
 export const Actions = {
+  createRoom: {
+    description: "Listen Together: create a sync room, returns its 6-letter code.",
+    request: z.object({ name: roomNameSchema, autoApprove: z.boolean().default(false) }),
+    response: roomResponse,
+    async handler(args: any, ctx: ActionContext): Promise<z.infer<typeof roomResponse>> {
+      await ensureRoomsTable(ctx);
+      const letters = "ABCDEFGHJKMNPQRSTUVWXYZ";
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const code = Array.from({ length: 6 }, () => letters[Math.floor(Math.random() * letters.length)]).join("");
+        try {
+          await ctx.db.run(sql`INSERT INTO listen_rooms (code, host_device, allow_guests, state_json, guests_json, version, updated_at, updated_by, auto_approve, pending_json) VALUES (${code}, ${ctx.deviceId}, 0, '{}', ${JSON.stringify([{ deviceId: ctx.deviceId, name: args.name }])}, 0, ${Date.now()}, ${ctx.deviceId}, ${args.autoApprove ? 1 : 0}, '[]')`);
+          const row = await loadRoom(ctx, code);
+          if (row) return roomView(ctx, row);
+        } catch { /* code collision — retry */ }
+      }
+      return roomGone("Could not create a room. Try again.");
+    },
+  },
+
+  joinRoom: {
+    description: "Listen Together: join a room by its 6-letter code.",
+    request: z.object({ code: roomCodeSchema, name: roomNameSchema }),
+    response: roomResponse,
+    async handler(args: any, ctx: ActionContext): Promise<z.infer<typeof roomResponse>> {
+      const row = await loadRoom(ctx, args.code);
+      if (!row) return roomGone("That room doesn't exist or has ended.");
+      const guests = parseGuests(row.guests_json);
+      if (!guests.some((g) => g.deviceId === ctx.deviceId)) {
+        if (guests.length >= 15) return roomGone("That room is full (15 people).");
+        if (row.auto_approve === 1) {
+          guests.push({ deviceId: ctx.deviceId, name: args.name });
+          await ctx.db.run(sql`UPDATE listen_rooms SET guests_json = ${JSON.stringify(guests)}, updated_at = ${Date.now()} WHERE code = ${args.code}`);
+        } else {
+          const pending = parseGuests(row.pending_json);
+          if (!pending.some((g) => g.deviceId === ctx.deviceId)) {
+            pending.push({ deviceId: ctx.deviceId, name: args.name });
+            await ctx.db.run(sql`UPDATE listen_rooms SET pending_json = ${JSON.stringify(pending)}, updated_at = ${Date.now()} WHERE code = ${args.code}`);
+          }
+          const fresh = await loadRoom(ctx, args.code);
+          if (!fresh) return roomGone("That room has ended.");
+          return { ...roomView(ctx, fresh), pending: true, members: [], state: null };
+        }
+      }
+      const fresh = await loadRoom(ctx, args.code);
+      return fresh ? roomView(ctx, fresh) : roomGone("That room has ended.");
+    },
+  },
+
+  getRoom: {
+    description: "Listen Together: poll room state, members and control settings.",
+    request: z.object({ code: roomCodeSchema }),
+    response: roomResponse,
+    async handler(args: any, ctx: ActionContext): Promise<z.infer<typeof roomResponse>> {
+      const row = await loadRoom(ctx, args.code);
+      if (!row) return roomGone("The room has ended.");
+      let guests: { deviceId: string }[] = [];
+      try { guests = JSON.parse(row.guests_json); } catch { guests = []; }
+      if (!guests.some((g) => g.deviceId === ctx.deviceId)) {
+        const pending = parseGuests(row.pending_json);
+        if (pending.some((g) => g.deviceId === ctx.deviceId)) {
+          return { ...roomView(ctx, row), pending: true, members: [], state: null };
+        }
+        return roomGone("You're not in this room anymore.");
+      }
+      return roomView(ctx, row);
+    },
+  },
+
+  updateRoomState: {
+    description: "Listen Together: controller pushes playback state (host, or guests when allowed).",
+    request: z.object({ code: roomCodeSchema, state: roomStateSchema }),
+    response: roomResponse,
+    async handler(args: any, ctx: ActionContext): Promise<z.infer<typeof roomResponse>> {
+      const row = await loadRoom(ctx, args.code);
+      if (!row) return roomGone("The room has ended.");
+      let guests: { deviceId: string }[] = [];
+      try { guests = JSON.parse(row.guests_json); } catch { guests = []; }
+      const isMember = guests.some((g) => g.deviceId === ctx.deviceId);
+      const canControl = row.host_device === ctx.deviceId || (row.allow_guests === 1 && isMember);
+      if (!canControl) return roomView(ctx, row);
+      await ctx.db.run(sql`UPDATE listen_rooms SET state_json = ${JSON.stringify(args.state)}, version = version + 1, updated_at = ${Date.now()}, updated_by = ${ctx.deviceId} WHERE code = ${args.code}`);
+      const fresh = await loadRoom(ctx, args.code);
+      return fresh ? roomView(ctx, fresh) : roomGone("The room has ended.");
+    },
+  },
+
+  setRoomGuestsControl: {
+    description: "Listen Together: host toggles whether guests may control playback.",
+    request: z.object({ code: roomCodeSchema, allow: z.boolean() }),
+    response: roomResponse,
+    async handler(args: any, ctx: ActionContext): Promise<z.infer<typeof roomResponse>> {
+      const row = await loadRoom(ctx, args.code);
+      if (!row) return roomGone("The room has ended.");
+      if (row.host_device !== ctx.deviceId) return roomView(ctx, row);
+      await ctx.db.run(sql`UPDATE listen_rooms SET allow_guests = ${args.allow ? 1 : 0}, updated_at = ${Date.now()} WHERE code = ${args.code}`);
+      const fresh = await loadRoom(ctx, args.code);
+      return fresh ? roomView(ctx, fresh) : roomGone("The room has ended.");
+    },
+  },
+
+  approveJoin: {
+    description: "Listen Together: host approves or declines a pending join request.",
+    request: z.object({ code: roomCodeSchema, guestDeviceId: z.string().min(1).max(128), approve: z.boolean() }),
+    response: roomResponse,
+    async handler(args: any, ctx: ActionContext): Promise<z.infer<typeof roomResponse>> {
+      const row = await loadRoom(ctx, args.code);
+      if (!row) return roomGone("The room has ended.");
+      if (row.host_device !== ctx.deviceId) return roomView(ctx, row);
+      const pending = parseGuests(row.pending_json);
+      const guest = pending.find((g) => g.deviceId === args.guestDeviceId);
+      const rest = pending.filter((g) => g.deviceId !== args.guestDeviceId);
+      const guests = parseGuests(row.guests_json);
+      if (args.approve && guest && !guests.some((g) => g.deviceId === guest.deviceId) && guests.length < 15) guests.push(guest);
+      await ctx.db.run(sql`UPDATE listen_rooms SET guests_json = ${JSON.stringify(guests)}, pending_json = ${JSON.stringify(rest)}, updated_at = ${Date.now()} WHERE code = ${args.code}`);
+      const fresh = await loadRoom(ctx, args.code);
+      return fresh ? roomView(ctx, fresh) : roomGone("The room has ended.");
+    },
+  },
+
+  setRoomAutoApprove: {
+    description: "Listen Together: host toggles auto-approve for join requests.",
+    request: z.object({ code: roomCodeSchema, allow: z.boolean() }),
+    response: roomResponse,
+    async handler(args: any, ctx: ActionContext): Promise<z.infer<typeof roomResponse>> {
+      const row = await loadRoom(ctx, args.code);
+      if (!row) return roomGone("The room has ended.");
+      if (row.host_device !== ctx.deviceId) return roomView(ctx, row);
+      await ctx.db.run(sql`UPDATE listen_rooms SET auto_approve = ${args.allow ? 1 : 0}, updated_at = ${Date.now()} WHERE code = ${args.code}`);
+      const fresh = await loadRoom(ctx, args.code);
+      return fresh ? roomView(ctx, fresh) : roomGone("The room has ended.");
+    },
+  },
+
+  leaveRoom: {
+    description: "Listen Together: leave a room; the host leaving ends it for everyone.",
+    request: z.object({ code: roomCodeSchema }),
+    response: roomResponse,
+    async handler(args: any, ctx: ActionContext): Promise<z.infer<typeof roomResponse>> {
+      const row = await loadRoom(ctx, args.code);
+      if (!row) return roomGone("The room has ended.");
+      if (row.host_device === ctx.deviceId) {
+        await ctx.db.run(sql`DELETE FROM listen_rooms WHERE code = ${args.code}`);
+        return roomGone("Room ended.");
+      }
+      let guests: { deviceId: string; name: string }[] = [];
+      try { guests = JSON.parse(row.guests_json); } catch { guests = []; }
+      guests = guests.filter((g) => g.deviceId !== ctx.deviceId);
+      await ctx.db.run(sql`UPDATE listen_rooms SET guests_json = ${JSON.stringify(guests)} WHERE code = ${args.code}`);
+      return roomGone("You left the room.");
+    },
+  },
+
   getLibrary: {
     description: "Legacy endpoint kept for type compatibility only: the seeded starter library was removed at the user's request, so this always returns empty lists. All real content comes live from YouTube Music (getHomeFeed / getSpeedDial / searchMusic / getPopular) or from the user's own Liked Songs.",
     request: z.object({}),
