@@ -7384,6 +7384,17 @@ export function App() {
   const videoOnScreen = showVideo && !!current && hasOfficialVideo;
   const videoVisible = expanded && videoOnScreen;
 
+  // Lock page scroll while the full player is open so swiping in
+  // the player never scrolls the home page behind it (mobile).
+  useEffect(() => {
+    if (!expanded) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [expanded]);
+
   // Liquid morph poster state (reference video, 21 Nov): what the
   // Now Playing poster card shows — the song artwork in Song mode,
   // the official video's own poster in Video mode (the standard
@@ -10453,7 +10464,7 @@ export function App() {
             </div>
           )}
 
-          <div className={`relative z-10 mx-auto flex h-full w-full max-w-xl flex-col overflow-y-auto px-6 pb-[max(env(safe-area-inset-bottom),18px)] pt-[max(env(safe-area-inset-top),14px)] lg:hidden`}>
+          <div className={`relative z-10 mx-auto flex h-full w-full max-w-xl flex-col overflow-y-auto overscroll-contain px-6 pb-[max(env(safe-area-inset-bottom),18px)] pt-[max(env(safe-area-inset-top),14px)] lg:hidden`}>
             <div className="flex flex-none items-start justify-between">
               <button
                 type="button"
