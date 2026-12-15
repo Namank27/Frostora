@@ -6255,7 +6255,7 @@ export function App() {
           applyingRemoteRef.current = false;
         }, 250);
       } else {
-        if (Math.abs(progressRef.current.t - expected) > 1.5) safeSeekRef.current(expected);
+        if (Math.abs(progressRef.current.t - expected) > 2.5) safeSeekRef.current(expected);
         if (st.playing !== stateRef.current.playing) togglePlayPauseRef.current();
         applyingRemoteRef.current = false;
       }
@@ -6277,7 +6277,12 @@ export function App() {
           return;
         }
         const wasPending = roomRef.current?.pending;
-        setRoom(res);
+        // Only re-render when room UI data actually changed —
+        // setting state on every 500ms poll re-rendered the whole
+        // app twice a second and made playback feel rough.
+        const prev = roomRef.current;
+        const uiChanged = !prev || prev.version !== res.version || prev.allowGuests !== res.allowGuests || prev.autoApprove !== res.autoApprove || prev.pending !== res.pending || prev.members.length !== res.members.length || prev.pendingMembers.length !== res.pendingMembers.length || prev.members.some((m, i) => m.name !== res.members[i]?.name);
+        if (uiChanged) setRoom(res); else roomRef.current = res;
         if (wasPending && !res.pending) {
           showRoomNotice(`You're in room ${res.code}`);
           if (res.state?.track) { roomVersionRef.current = res.version; applyRoomState(res); }
@@ -6288,7 +6293,7 @@ export function App() {
           // Steady-state drift correction for pure listeners.
           const st = res.state;
           const expected = st.positionSec + (st.playing ? Math.max(0, (Date.now() - st.sentAt) / 1000) : 0);
-          if (currentRef.current?.videoId === st.track?.videoId && Math.abs(progressRef.current.t - expected) > 1.5) {
+          if (currentRef.current?.videoId === st.track?.videoId && Math.abs(progressRef.current.t - expected) > 2.5) {
             applyingRemoteRef.current = true;
             safeSeekRef.current(expected);
             applyingRemoteRef.current = false;
