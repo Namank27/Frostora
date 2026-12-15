@@ -7387,13 +7387,13 @@ export function App() {
   // Lock page scroll while the full player is open so swiping in
   // the player never scrolls the home page behind it (mobile).
   useEffect(() => {
-    if (!expanded) return;
+    if (!expanded && !showRoomSheet) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       document.body.style.overflow = prev;
     };
-  }, [expanded]);
+  }, [expanded, showRoomSheet]);
 
   // Liquid morph poster state (reference video, 21 Nov): what the
   // Now Playing poster card shows — the song artwork in Song mode,
@@ -9380,7 +9380,7 @@ export function App() {
 
         {showRoomSheet && (
           <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4" role="presentation" onClick={() => setShowRoomSheet(false)}>
-            <div role="dialog" aria-modal="true" aria-labelledby="room-title" className="vision-panel sheet-in max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-[28px] bg-[#101013]/95 p-5 sm:rounded-[28px]" onClick={(e) => e.stopPropagation()}>
+            <div role="dialog" aria-modal="true" aria-labelledby="room-title" className="vision-panel sheet-in max-h-[92dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-[28px] bg-[#101013]/95 p-5 sm:rounded-[28px]" onClick={(e) => e.stopPropagation()}>
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h2 id="room-title" className="font-display text-[26px] leading-tight text-white">Listen Together</h2>
