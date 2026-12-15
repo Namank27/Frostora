@@ -6247,16 +6247,17 @@ export function App() {
         const list = st.queue.length > 0 ? st.queue : [st.track];
         const idx = Math.min(st.qIndex, list.length - 1);
         playAtRef.current(list, idx);
+        applyingRemoteRef.current = false;
         window.setTimeout(() => {
           applyingRemoteRef.current = true;
           safeSeekRef.current(expected);
           if (!st.playing && stateRef.current.playing) togglePlayPauseRef.current();
-          window.setTimeout(() => { applyingRemoteRef.current = false; }, 600);
-        }, 900);
+          applyingRemoteRef.current = false;
+        }, 250);
       } else {
         if (Math.abs(progressRef.current.t - expected) > 1.5) safeSeekRef.current(expected);
         if (st.playing !== stateRef.current.playing) togglePlayPauseRef.current();
-        window.setTimeout(() => { applyingRemoteRef.current = false; }, 600);
+        applyingRemoteRef.current = false;
       }
     } catch {
       applyingRemoteRef.current = false;
@@ -6290,12 +6291,12 @@ export function App() {
           if (currentRef.current?.videoId === st.track?.videoId && Math.abs(progressRef.current.t - expected) > 1.5) {
             applyingRemoteRef.current = true;
             safeSeekRef.current(expected);
-            window.setTimeout(() => { applyingRemoteRef.current = false; }, 600);
+            applyingRemoteRef.current = false;
           }
         }
       } catch { /* transient; next poll */ }
     };
-    const id = window.setInterval(() => void poll(), 800);
+    const id = window.setInterval(() => void poll(), 500);
     return () => { alive = false; window.clearInterval(id); };
   }, [roomCode, applyRoomState, showRoomNotice]);
 
