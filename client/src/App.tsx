@@ -6228,7 +6228,7 @@ export function App() {
   const roomIsController = !!room && (room.isHost || room.allowGuests);
   useEffect(() => {
     if (!roomCode || !roomIsController) return;
-    const t = window.setTimeout(() => void pushRoomRef.current(), 100);
+    const t = window.setTimeout(() => void pushRoomRef.current(), 0);
     return () => window.clearTimeout(t);
   }, [roomCode, roomIsController, current?.videoId, playing, qIndex]);
   useEffect(() => {
@@ -6301,7 +6301,7 @@ export function App() {
         }
       } catch { /* transient; next poll */ }
     };
-    const id = window.setInterval(() => void poll(), 500);
+    const id = window.setInterval(() => void poll(), 300);
     return () => { alive = false; window.clearInterval(id); };
   }, [roomCode, applyRoomState, showRoomNotice]);
 
