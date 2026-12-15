@@ -7627,6 +7627,16 @@ export function App() {
             </button>
             <button
               type="button"
+              onClick={() => setShowRoomSheet(true)}
+              aria-label={room ? `Listen together — in room ${room.code}` : "Listen together"}
+              aria-pressed={!!room}
+              className={`glass-soft relative flex h-10 w-10 items-center justify-center rounded-full transition-transform duration-150 active:scale-[0.94] ${room ? "text-white" : "text-[var(--dim)]"}`}
+            >
+              <Icon d={P.users} size={20} />
+              {room && <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 setTab("profile");
 
@@ -10350,17 +10360,7 @@ export function App() {
                       <Icon d={P.clock} size={20} />
                       {sleepMin > 0 && <span className="absolute -top-0.5 -right-1 rounded-full bg-white px-1 text-[9px] font-bold text-black tabular-nums">{sleepMin}m</span>}
                     </button>
-                    <span aria-hidden="true" className="h-6 w-px flex-none bg-white/25" />
-                    <button
-                      type="button"
-                      onClick={() => setShowRoomSheet(true)}
-                      aria-label={room ? `Listen together — in room ${room.code}` : "Listen together"}
-                      aria-pressed={!!room}
-                      className={`np-press relative flex h-11 w-12 items-center justify-center rounded-r-full ${room ? "text-white" : "text-white/60"}`}
-                    >
-                      <Icon d={P.users} size={20} />
-                      {room && <span className="absolute top-1.5 right-2 h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />}
-                    </button>
+
                     <span aria-hidden="true" className="h-6 w-px flex-none bg-white/25" />
                     <button
                       type="button"
@@ -10692,16 +10692,6 @@ export function App() {
               >
                 <Icon d={P.clock} size={20} />
                 {sleepMin > 0 && <span className="absolute -top-0.5 -right-1 rounded-full bg-white px-1 text-[9px] font-bold text-black tabular-nums">{sleepMin}m</span>}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowRoomSheet(true)}
-                aria-label={room ? `Listen together — in room ${room.code}` : "Listen together"}
-                aria-pressed={!!room}
-                className={`np-press relative flex h-11 w-11 items-center justify-center ${room ? "text-white" : "text-white/60"}`}
-              >
-                <Icon d={P.users} size={20} />
-                {room && <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />}
               </button>
               <button
                 type="button"
