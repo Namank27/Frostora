@@ -6228,7 +6228,7 @@ export function App() {
   const roomIsController = !!room && (room.isHost || room.allowGuests);
   useEffect(() => {
     if (!roomCode || !roomIsController) return;
-    const t = window.setTimeout(() => void pushRoomRef.current(), 350);
+    const t = window.setTimeout(() => void pushRoomRef.current(), 100);
     return () => window.clearTimeout(t);
   }, [roomCode, roomIsController, current?.videoId, playing, qIndex]);
   useEffect(() => {
@@ -6254,7 +6254,7 @@ export function App() {
           window.setTimeout(() => { applyingRemoteRef.current = false; }, 600);
         }, 900);
       } else {
-        if (Math.abs(progressRef.current.t - expected) > 3) safeSeekRef.current(expected);
+        if (Math.abs(progressRef.current.t - expected) > 1.5) safeSeekRef.current(expected);
         if (st.playing !== stateRef.current.playing) togglePlayPauseRef.current();
         window.setTimeout(() => { applyingRemoteRef.current = false; }, 600);
       }
@@ -6287,7 +6287,7 @@ export function App() {
           // Steady-state drift correction for pure listeners.
           const st = res.state;
           const expected = st.positionSec + (st.playing ? Math.max(0, (Date.now() - st.sentAt) / 1000) : 0);
-          if (currentRef.current?.videoId === st.track?.videoId && Math.abs(progressRef.current.t - expected) > 3) {
+          if (currentRef.current?.videoId === st.track?.videoId && Math.abs(progressRef.current.t - expected) > 1.5) {
             applyingRemoteRef.current = true;
             safeSeekRef.current(expected);
             window.setTimeout(() => { applyingRemoteRef.current = false; }, 600);
@@ -6295,7 +6295,7 @@ export function App() {
         }
       } catch { /* transient; next poll */ }
     };
-    const id = window.setInterval(() => void poll(), 2000);
+    const id = window.setInterval(() => void poll(), 800);
     return () => { alive = false; window.clearInterval(id); };
   }, [roomCode, applyRoomState, showRoomNotice]);
 
