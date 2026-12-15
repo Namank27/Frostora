@@ -494,14 +494,22 @@ export function LiquidMetalButton({
       data-state={showFallback ? "fallback" : !mounted ? "paused" : health === "ok" ? "ready" : "loading"}
       data-variant={safeVariant}
     >
-      {showFallback ? (
-        <MetalFallbackButton
-          variant={safeVariant}
-          text={safeText}
-          diameter={playConfig.diameter}
-          onClick={onClick}
-        />
-      ) : mounted ? (
+      {/* Instant button: the frosted fallback shows immediately and
+          stays tappable while the WebGL iframe warms up behind its
+          health handshake; the metal fades in over it when ready.
+          Without this the full player opened with an empty hole
+          where play/pause belongs. */}
+      {health !== "ok" && (
+        <span className="absolute inset-0">
+          <MetalFallbackButton
+            variant={safeVariant}
+            text={safeText}
+            diameter={playConfig.diameter}
+            onClick={onClick}
+          />
+        </span>
+      )}
+      {showFallback ? null : mounted ? (
         <iframe
           key={safeVariant}
           ref={frameRef}
