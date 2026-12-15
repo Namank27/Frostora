@@ -197,6 +197,7 @@ const P = {
   mail: "M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5zM4.5 7l7.5 6 7.5-6",
   arrowRight: "M4 12h15M13.5 5.5L20 12l-6.5 6.5",
   check: "M5 12.5l4.5 4.5L19 7.5",
+  users: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.8-3.2 3.4-4.8 6.5-4.8s5.7 1.6 6.5 4.8M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 15.4c1.6.7 2.7 2.2 3.1 4.6",
 };
 
 function PauseIcon({ size = 22 }: { size?: number }) {
@@ -4445,6 +4446,47 @@ export function App() {
     vibrant: { r: number; g: number; b: number };
   } | null>(null);
   const [sleepMin, setSleepMin] = useState(0);
+  /* Listen Together: room snapshot from the server (null = not in a
+     room). roomRef mirrors it for the transport guards below, which
+     run inside playAt/step/toggle/seek. applyingRemoteRef marks
+     playback changes that came FROM the room so they never echo
+     back as a new control update. */
+  const [room, setRoom] = useState<ApiResponse<typeof api, "getRoom"> | null>(null);
+  const [showRoomSheet, setShowRoomSheet] = useState(false);
+  const [roomJoinCode, setRoomJoinCode] = useState("");
+  const [roomBusy, setRoomBusy] = useState(false);
+  const [roomCopied, setRoomCopied] = useState<string | null>(null);
+  const [roomTab, setRoomTab] = useState<"create" | "join">("create");
+  const [roomUsername, setRoomUsername] = useState(() => {
+    try { return localStorage.getItem("frostora-room-name") || getProfileName() || ""; } catch { return getProfileName() || ""; }
+  });
+  const [roomAutoApprove, setRoomAutoApprove] = useState(false);
+  const saveRoomUsername = (v: string) => {
+    setRoomUsername(v);
+    try { localStorage.setItem("frostora-room-name", v); } catch { /* private mode */ }
+  };
+  const [roomNotice, setRoomNotice] = useState<string | null>(null);
+  const roomRef = useRef<typeof room>(null);
+  roomRef.current = room;
+  const applyingRemoteRef = useRef(false);
+  const roomUsernameRef = useRef(roomUsername);
+  roomUsernameRef.current = roomUsername;
+  const roomVersionRef = useRef(0);
+  const roomNoticeTimer = useRef<number | undefined>(undefined);
+  const showRoomNotice = useCallback((msg: string) => {
+    setRoomNotice(msg);
+    window.clearTimeout(roomNoticeTimer.current);
+    roomNoticeTimer.current = window.setTimeout(() => setRoomNotice(null), 3200);
+  }, []);
+  const roomCanControl = useCallback(() => {
+    const r = roomRef.current;
+    return !r || r.isHost || r.allowGuests;
+  }, []);
+  const roomGuard = useCallback(() => {
+    if (applyingRemoteRef.current || roomCanControl()) return false;
+    showRoomNotice("Host controls playback in this room");
+    return true;
+  }, [roomCanControl, showRoomNotice]);
   const [showQueue, setShowQueue] = useState(false);
   const [clearArmed, setClearArmed] = useState(false);
   const [addingSimilar, setAddingSimilar] = useState(false);
@@ -5095,6 +5137,7 @@ export function App() {
   const playAt = (list: Track[], index: number) => {
     const t = list[index];
     if (!t) return;
+    if (roomGuard()) return;
     // A manual pick supersedes any fade / armed preload.
     cancelMix();
     // A fresh pick morphs the poster forward; a mode morph still
@@ -5147,6 +5190,7 @@ export function App() {
   const step = (dir: 1 | -1, fromEnd = false) => {
     const { queue: q, qIndex: i, repeat: r } = stateRef.current;
     if (q.length === 0) return;
+    if (roomGuard()) { if (fromEnd) setPlaying(false); return; }
     // A manual step (button, notification, headset) supersedes
     // any fade / armed preload — cancelMix leaves playback on the
     // song the fade was moving to, and the step below moves on
@@ -5661,6 +5705,7 @@ export function App() {
 
   const togglePlayPause = () => {
     if (!current) return;
+    if (roomGuard()) return;
     const p = playerRef.current;
     if (!p || !playerReadyRef.current) {
       if (queue.length > 0) playAt(queue, qIndex);
@@ -5709,6 +5754,7 @@ export function App() {
   // music window's start, so seeking behaves identically in both
   // modes.
   const safeSeek = (sec: number) => {
+    if (roomGuard()) return;
     // A seek moves the song away from its end, so an armed preload
     // for the old end position is stale — drop it (the poll re-arms
     // at the new end). A fade already in progress is untouched:
@@ -6143,6 +6189,152 @@ export function App() {
   playAtRef.current = playAt;
   const safeSeekRef = useRef(safeSeek);
   safeSeekRef.current = safeSeek;
+
+
+  /* ---- Listen Together sync engine ----
+     Controllers push a playback snapshot on track/play/pause change
+     and every 5s as heartbeat (position included, so drift and
+     seeks propagate). Everyone polls every 2s for members/settings;
+     a newer version written by someone else is applied locally
+     under applyingRemoteRef so it never echoes back. */
+  const pushRoomState = useCallback(async () => {
+    const r = roomRef.current;
+    if (!r?.code || applyingRemoteRef.current) return;
+    if (!r.isHost && !r.allowGuests) return;
+    const q = queueRef.current;
+    const idx = stateRef.current.qIndex;
+    const start = Math.max(0, Math.min(idx, Math.max(0, q.length - 50)));
+    try {
+      const res = await api.updateRoomState({
+        code: r.code,
+        state: {
+          track: q[idx] ?? null,
+          queue: q.slice(start, start + 50),
+          qIndex: idx - start,
+          positionSec: progressRef.current.t,
+          playing: stateRef.current.playing,
+          sentAt: Date.now(),
+        },
+      });
+      if (res.ok) { roomVersionRef.current = res.version; setRoom(res); }
+    } catch { /* next heartbeat retries */ }
+  }, []);
+  const pushRoomRef = useRef(pushRoomState);
+  pushRoomRef.current = pushRoomState;
+
+  // Push on track / play-pause change (covers next, prev, picks, seek
+  // via heartbeat) + 5s heartbeat while in a room as controller.
+  const roomCode = room?.code ?? null;
+  const roomIsController = !!room && (room.isHost || room.allowGuests);
+  useEffect(() => {
+    if (!roomCode || !roomIsController) return;
+    const t = window.setTimeout(() => void pushRoomRef.current(), 350);
+    return () => window.clearTimeout(t);
+  }, [roomCode, roomIsController, current?.videoId, playing, qIndex]);
+  useEffect(() => {
+    if (!roomCode || !roomIsController) return;
+    const id = window.setInterval(() => void pushRoomRef.current(), 5000);
+    return () => window.clearInterval(id);
+  }, [roomCode, roomIsController]);
+
+  const applyRoomState = useCallback((res: ApiResponse<typeof api, "getRoom">) => {
+    const st = res.state;
+    if (!st?.track) return;
+    const expected = st.positionSec + (st.playing ? Math.max(0, (Date.now() - st.sentAt) / 1000) : 0);
+    applyingRemoteRef.current = true;
+    try {
+      if (currentRef.current?.videoId !== st.track.videoId) {
+        const list = st.queue.length > 0 ? st.queue : [st.track];
+        const idx = Math.min(st.qIndex, list.length - 1);
+        playAtRef.current(list, idx);
+        window.setTimeout(() => {
+          applyingRemoteRef.current = true;
+          safeSeekRef.current(expected);
+          if (!st.playing && stateRef.current.playing) togglePlayPauseRef.current();
+          window.setTimeout(() => { applyingRemoteRef.current = false; }, 600);
+        }, 900);
+      } else {
+        if (Math.abs(progressRef.current.t - expected) > 3) safeSeekRef.current(expected);
+        if (st.playing !== stateRef.current.playing) togglePlayPauseRef.current();
+        window.setTimeout(() => { applyingRemoteRef.current = false; }, 600);
+      }
+    } catch {
+      applyingRemoteRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!roomCode) return;
+    let alive = true;
+    const poll = async () => {
+      try {
+        const res = await api.getRoom({ code: roomCode });
+        if (!alive) return;
+        if (!res.ok || res.ended) {
+          setRoom(null);
+          showRoomNotice(res.error ?? "The room has ended");
+          return;
+        }
+        const wasPending = roomRef.current?.pending;
+        setRoom(res);
+        if (wasPending && !res.pending) {
+          showRoomNotice(`You're in room ${res.code}`);
+          if (res.state?.track) { roomVersionRef.current = res.version; applyRoomState(res); }
+        } else if (res.version > roomVersionRef.current) {
+          roomVersionRef.current = res.version;
+          if (!res.updatedByMe) applyRoomState(res);
+        } else if (!res.isHost && !res.allowGuests && res.state?.track) {
+          // Steady-state drift correction for pure listeners.
+          const st = res.state;
+          const expected = st.positionSec + (st.playing ? Math.max(0, (Date.now() - st.sentAt) / 1000) : 0);
+          if (currentRef.current?.videoId === st.track?.videoId && Math.abs(progressRef.current.t - expected) > 3) {
+            applyingRemoteRef.current = true;
+            safeSeekRef.current(expected);
+            window.setTimeout(() => { applyingRemoteRef.current = false; }, 600);
+          }
+        }
+      } catch { /* transient; next poll */ }
+    };
+    const id = window.setInterval(() => void poll(), 2000);
+    return () => { alive = false; window.clearInterval(id); };
+  }, [roomCode, applyRoomState, showRoomNotice]);
+
+  const joinRoomByCode = useCallback(async (code: string) => {
+    const res = await api.joinRoom({ code: code.trim().toUpperCase(), name: (roomUsernameRef.current || getProfileName() || "Guest").slice(0, 40) });
+    if (res.ok && res.code) {
+      roomVersionRef.current = 0;
+      setRoom(res);
+      if (res.pending) {
+        showRoomNotice("Waiting for the host to approve…");
+        setShowRoomSheet(true);
+        return true;
+      }
+      if (res.state?.track) {
+        roomVersionRef.current = res.version;
+        applyRoomState(res);
+      }
+      showRoomNotice(`Joined room ${res.code}`);
+      return true;
+    }
+    showRoomNotice(res.error ?? "Could not join that room");
+    return false;
+  }, [applyRoomState, showRoomNotice]);
+
+  // Invite link: ?room=CODE auto-joins once, then cleans the URL.
+  const roomAutoJoinRef = useRef(false);
+  useEffect(() => {
+    if (roomAutoJoinRef.current) return;
+    roomAutoJoinRef.current = true;
+    try {
+      const code = new URLSearchParams(window.location.search).get("room");
+      if (code && /^[A-Za-z]{6}$/.test(code)) {
+        void joinRoomByCode(code);
+        const url = new URL(window.location.href);
+        url.searchParams.delete("room");
+        window.history.replaceState(null, "", url.toString());
+      }
+    } catch { /* no URL access */ }
+  }, [joinRoomByCode]);
 
   /* Desktop keyboard shortcuts (PC batch, 14 Dec 2026): Space
      play/pause, ←/→ seek 10s, ↑/↓ volume. Ignored while typing
@@ -9158,6 +9350,303 @@ export function App() {
           </section>
         )}
 
+
+        {roomNotice && (
+          <div className="fixed inset-x-0 bottom-28 z-[95] flex justify-center px-5" role="status" aria-live="polite">
+            <p className="rise rounded-full bg-black/70 px-4 py-2 text-center text-[13px] font-medium text-white backdrop-blur-md">{roomNotice}</p>
+          </div>
+        )}
+
+        {showRoomSheet && (
+          <div className="fixed inset-0 z-[90] flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4" role="presentation" onClick={() => setShowRoomSheet(false)}>
+            <div role="dialog" aria-modal="true" aria-labelledby="room-title" className="vision-panel sheet-in max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-[28px] bg-[#101013]/95 p-5 sm:rounded-[28px]" onClick={(e) => e.stopPropagation()}>
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 id="room-title" className="font-display text-[26px] leading-tight text-white">Listen Together</h2>
+                  <p className="mt-1 text-[13px] leading-relaxed text-white/60">Listen to music in sync with friends</p>
+                </div>
+                <button type="button" onClick={() => setShowRoomSheet(false)} aria-label="Close" className="glass-soft flex h-9 w-9 flex-none items-center justify-center rounded-full text-white/80 transition-transform duration-150 active:scale-[0.94]">
+                  <Icon d={P.x} size={16} />
+                </button>
+              </div>
+
+              {!room ? (
+                <div className="mt-5 space-y-5">
+                  <div className="glass-soft flex rounded-full p-1" role="tablist" aria-label="Create or join a room">
+                    {(["create", "join"] as const).map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        role="tab"
+                        aria-selected={roomTab === t}
+                        onClick={() => setRoomTab(t)}
+                        className={`flex-1 rounded-full px-4 py-2.5 text-[14px] capitalize transition-colors ${roomTab === t ? "bg-white font-semibold text-black" : "text-white/70"}`}
+                      >
+                        {t}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div>
+                    <label htmlFor="room-username" className="text-[12px] font-medium tracking-wide text-white/55 uppercase">Username</label>
+                    <input
+                      id="room-username"
+                      value={roomUsername}
+                      onChange={(e) => saveRoomUsername(e.target.value.slice(0, 40))}
+                      placeholder="Your name"
+                      className="glass-soft mt-2 w-full rounded-2xl px-4 py-3.5 text-[15px] text-white placeholder:text-white/35 focus:outline-none"
+                    />
+                  </div>
+
+                  {roomTab === "create" ? (
+                    <button
+                      type="button"
+                      disabled={roomBusy}
+                      onClick={async () => {
+                        setRoomBusy(true);
+                        try {
+                          const res = await api.createRoom({ name: (roomUsername.trim() || "Guest").slice(0, 40), autoApprove: roomAutoApprove });
+                          if (res.ok && res.code) {
+                            roomVersionRef.current = res.version;
+                            setRoom(res);
+                            window.setTimeout(() => void pushRoomRef.current(), 400);
+                          } else showRoomNotice(res.error ?? "Could not create a room");
+                        } catch { showRoomNotice("Could not create a room"); }
+                        setRoomBusy(false);
+                      }}
+                      className="w-full rounded-full bg-white py-3.5 text-[15px] font-semibold text-black transition-transform duration-150 active:scale-[0.98] disabled:opacity-50"
+                    >
+                      {roomBusy ? "Creating…" : "Create Room"}
+                    </button>
+                  ) : (
+                    <div className="space-y-3">
+                      <input
+                        value={roomJoinCode}
+                        onChange={(e) => setRoomJoinCode(e.target.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 6))}
+                        placeholder="ROOM CODE"
+                        aria-label="Room code"
+                        autoCapitalize="characters"
+                        className="glass-soft w-full rounded-2xl px-4 py-3.5 text-center text-[16px] font-semibold tracking-[0.35em] text-white uppercase placeholder:text-white/35 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={roomBusy || roomJoinCode.length !== 6}
+                        onClick={async () => {
+                          setRoomBusy(true);
+                          const ok = await joinRoomByCode(roomJoinCode);
+                          setRoomBusy(false);
+                          if (ok) setRoomJoinCode("");
+                        }}
+                        className="w-full rounded-full bg-white py-3.5 text-[15px] font-semibold text-black transition-transform duration-150 active:scale-[0.98] disabled:opacity-40"
+                      >
+                        {roomBusy ? "Joining…" : "Join Room"}
+                      </button>
+                    </div>
+                  )}
+
+                  <div>
+                    <p className="text-[12px] font-medium tracking-wide text-white/55 uppercase">Settings</p>
+                    <div className="glass-soft mt-2 divide-y divide-white/[0.06] rounded-3xl">
+                      <div className="flex items-center justify-between px-4 py-3.5">
+                        <span className="text-[14px] text-white">Username</span>
+                        <span className="max-w-[55%] truncate text-[14px] text-white/55">{roomUsername.trim() || "Guest"}</span>
+                      </div>
+                      <button
+                        type="button"
+                        aria-pressed={roomAutoApprove}
+                        onClick={() => setRoomAutoApprove((v) => !v)}
+                        className="flex w-full items-center justify-between px-4 py-3.5 text-left"
+                      >
+                        <span>
+                          <span className="block text-[14px] text-white">Auto-approve join requests</span>
+                          <span className="block text-[12px] text-white/55">Anyone with the code or link joins instantly</span>
+                        </span>
+                        <span className={`relative h-7 w-12 flex-none rounded-full transition-colors ${roomAutoApprove ? "bg-emerald-400" : "bg-white/20"}`} aria-hidden="true">
+                          <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white transition-all ${roomAutoApprove ? "left-[22px]" : "left-0.5"}`} />
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="glass-soft rounded-3xl p-4">
+                    <p className="text-[15px] font-semibold text-white">How it Works</p>
+                    <ol className="mt-3 space-y-3.5">
+                      {[
+                        ["1", "Create a Room", "Start a room and share the code or invite link"],
+                        ["2", "Join a Friend", "Enter their code or open their link"],
+                        ["3", "Sync Playback", "Everyone hears the same song at the same time"],
+                      ].map(([n, title, desc]) => (
+                        <li key={n} className="flex gap-3">
+                          <span className="flex h-7 w-7 flex-none items-center justify-center rounded-full bg-white text-[13px] font-bold text-black">{n}</span>
+                          <span>
+                            <span className="block text-[14px] font-medium text-white">{title}</span>
+                            <span className="block text-[12.5px] leading-relaxed text-white/55">{desc}</span>
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                </div>
+              ) : room.pending ? (
+                <div className="mt-6 space-y-4 text-center">
+                  <p className="text-[11px] tracking-[0.24em] text-white/45 uppercase">Room {room.code}</p>
+                  <p className="text-[18px] font-semibold text-white">Waiting for the host to approve…</p>
+                  <p className="text-[13px] leading-relaxed text-white/55">You'll start listening in sync as soon as they let you in.</p>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (room.code) { try { await api.leaveRoom({ code: room.code }); } catch { /* local only */ } }
+                      setRoom(null);
+                      setShowRoomSheet(false);
+                    }}
+                    className="w-full rounded-full border border-white/15 py-3 text-[14px] font-semibold text-white transition-transform duration-150 active:scale-[0.98]"
+                  >
+                    Cancel request
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-5 space-y-4">
+                  <div className="text-center">
+                    <p className="text-[11px] tracking-[0.24em] text-white/45 uppercase">Room code</p>
+                    <p className="mt-1 text-[40px] leading-none font-bold tracking-[0.18em] text-white">{room.code}</p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try { await navigator.clipboard.writeText(room.code ?? ""); setRoomCopied("code"); } catch { showRoomNotice("Copy failed — code is " + room.code); }
+                      }}
+                      className="glass-soft flex-1 rounded-full py-2.5 text-[13px] font-semibold text-white transition-transform duration-150 active:scale-[0.97]"
+                    >
+                      {roomCopied === "code" ? "Copied ✓" : "Copy code"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const link = `https://frostora.vercel.app/?room=${room.code}`;
+                        try {
+                          if (navigator.share) await navigator.share({ title: "Listen together on Frostora", text: `Join my Frostora room ${room.code}`, url: link });
+                          else { await navigator.clipboard.writeText(link); setRoomCopied("link"); }
+                        } catch { /* share sheet dismissed */ }
+                      }}
+                      className="flex-1 rounded-full bg-white py-2.5 text-[13px] font-semibold text-black transition-transform duration-150 active:scale-[0.97]"
+                    >
+                      {roomCopied === "link" ? "Link copied ✓" : "Share invite link"}
+                    </button>
+                  </div>
+
+                  {room.isHost && room.pendingMembers.length > 0 && (
+                    <div>
+                      <p className="text-[11px] tracking-[0.24em] text-white/45 uppercase">Join requests · {room.pendingMembers.length}</p>
+                      <ul className="mt-2 space-y-1.5">
+                        {room.pendingMembers.map((m) => (
+                          <li key={m.deviceId} className="glass-soft flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5">
+                            <span className="min-w-0 truncate text-[14px] text-white">{m.name}</span>
+                            <span className="flex flex-none gap-1.5">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!room.code) return;
+                                  try { const res = await api.approveJoin({ code: room.code, guestDeviceId: m.deviceId, approve: true }); if (res.ok) setRoom(res); } catch { showRoomNotice("Could not approve"); }
+                                }}
+                                className="rounded-full bg-white px-3 py-1.5 text-[12px] font-semibold text-black transition-transform duration-150 active:scale-[0.95]"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!room.code) return;
+                                  try { const res = await api.approveJoin({ code: room.code, guestDeviceId: m.deviceId, approve: false }); if (res.ok) setRoom(res); } catch { showRoomNotice("Could not decline"); }
+                                }}
+                                className="rounded-full border border-white/20 px-3 py-1.5 text-[12px] font-semibold text-white transition-transform duration-150 active:scale-[0.95]"
+                              >
+                                Decline
+                              </button>
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div>
+                    <p className="text-[11px] tracking-[0.24em] text-white/45 uppercase">In the room · {room.members.length}</p>
+                    <ul className="mt-2 space-y-1.5">
+                      {room.members.map((m, i) => (
+                        <li key={i} className="glass-soft flex items-center justify-between rounded-2xl px-3.5 py-2.5 text-[14px] text-white">
+                          <span className="truncate">{m.name}{m.isMe ? " (you)" : ""}</span>
+                          {m.isHost && <span className="flex-none rounded-full bg-white px-2 py-0.5 text-[10px] font-bold tracking-wide text-black uppercase">Host</span>}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  {room.isHost && (
+                    <div className="glass-soft divide-y divide-white/[0.06] rounded-3xl">
+                      <button
+                        type="button"
+                        aria-pressed={room.allowGuests}
+                        onClick={async () => {
+                          if (!room.code) return;
+                          try { const res = await api.setRoomGuestsControl({ code: room.code, allow: !room.allowGuests }); if (res.ok) setRoom(res); } catch { showRoomNotice("Could not update that setting"); }
+                        }}
+                        className="flex w-full items-center justify-between px-4 py-3.5 text-left"
+                      >
+                        <span>
+                          <span className="block text-[14px] text-white">Let guests control</span>
+                          <span className="block text-[12px] text-white/55">Anyone can play, pause, skip and seek</span>
+                        </span>
+                        <span className={`relative h-7 w-12 flex-none rounded-full transition-colors ${room.allowGuests ? "bg-emerald-400" : "bg-white/20"}`} aria-hidden="true">
+                          <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white transition-all ${room.allowGuests ? "left-[22px]" : "left-0.5"}`} />
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={room.autoApprove}
+                        onClick={async () => {
+                          if (!room.code) return;
+                          try { const res = await api.setRoomAutoApprove({ code: room.code, allow: !room.autoApprove }); if (res.ok) setRoom(res); } catch { showRoomNotice("Could not update that setting"); }
+                        }}
+                        className="flex w-full items-center justify-between px-4 py-3.5 text-left"
+                      >
+                        <span>
+                          <span className="block text-[14px] text-white">Auto-approve join requests</span>
+                          <span className="block text-[12px] text-white/55">Anyone with the code or link joins instantly</span>
+                        </span>
+                        <span className={`relative h-7 w-12 flex-none rounded-full transition-colors ${room.autoApprove ? "bg-emerald-400" : "bg-white/20"}`} aria-hidden="true">
+                          <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white transition-all ${room.autoApprove ? "left-[22px]" : "left-0.5"}`} />
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                  {!room.isHost && (
+                    <p className="text-center text-[13px] text-white/55">
+                      {room.allowGuests ? "Guests can control playback" : "Host controls playback"}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    disabled={roomBusy}
+                    onClick={async () => {
+                      if (!room.code) return;
+                      setRoomBusy(true);
+                      try { await api.leaveRoom({ code: room.code }); } catch { /* leaving locally anyway */ }
+                      setRoom(null);
+                      setRoomBusy(false);
+                      setShowRoomSheet(false);
+                      showRoomNotice(room.isHost ? "Room ended" : "You left the room");
+                    }}
+                    className="w-full rounded-full border border-white/15 py-3 text-[14px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:opacity-50"
+                  >
+                    {room.isHost ? "End room" : "Leave room"}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {showAddPlaylist && (
           <AddPlaylistSheet onClose={() => setShowAddPlaylist(false)} onOpenPlaylist={openAddedPlaylist} />
         )}
@@ -9853,6 +10342,17 @@ export function App() {
                     <span aria-hidden="true" className="h-6 w-px flex-none bg-white/25" />
                     <button
                       type="button"
+                      onClick={() => setShowRoomSheet(true)}
+                      aria-label={room ? `Listen together — in room ${room.code}` : "Listen together"}
+                      aria-pressed={!!room}
+                      className={`np-press relative flex h-11 w-12 items-center justify-center rounded-r-full ${room ? "text-white" : "text-white/60"}`}
+                    >
+                      <Icon d={P.users} size={20} />
+                      {room && <span className="absolute top-1.5 right-2 h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />}
+                    </button>
+                    <span aria-hidden="true" className="h-6 w-px flex-none bg-white/25" />
+                    <button
+                      type="button"
                       onClick={() => setShowQueue((s) => !s)}
                       aria-label={showQueue ? "Hide queue" : "Show queue"}
                       aria-pressed={showQueue}
@@ -10181,6 +10681,16 @@ export function App() {
               >
                 <Icon d={P.clock} size={20} />
                 {sleepMin > 0 && <span className="absolute -top-0.5 -right-1 rounded-full bg-white px-1 text-[9px] font-bold text-black tabular-nums">{sleepMin}m</span>}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowRoomSheet(true)}
+                aria-label={room ? `Listen together — in room ${room.code}` : "Listen together"}
+                aria-pressed={!!room}
+                className={`np-press relative flex h-11 w-11 items-center justify-center ${room ? "text-white" : "text-white/60"}`}
+              >
+                <Icon d={P.users} size={20} />
+                {room && <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />}
               </button>
               <button
                 type="button"

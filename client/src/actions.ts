@@ -234,6 +234,31 @@ export interface AddTrackToPlaylistResponse {
   error: string | null;
 }
 
+
+export interface RoomState {
+  track: Track | null;
+  queue: Track[];
+  qIndex: number;
+  positionSec: number;
+  playing: boolean;
+  sentAt: number;
+}
+export interface RoomResponse {
+  ok: boolean;
+  error: string | null;
+  code: string | null;
+  isHost: boolean;
+  allowGuests: boolean;
+  members: { name: string; isHost: boolean; isMe: boolean }[];
+  state: RoomState | null;
+  version: number;
+  updatedByMe: boolean;
+  ended: boolean;
+  pending: boolean;
+  autoApprove: boolean;
+  pendingMembers: { name: string; deviceId: string }[];
+}
+
 /**
  * The server actions as a map of action name -> handler function,
  * matching the shape the ported server's `export const Actions` will
@@ -297,4 +322,12 @@ export interface Actions {
   resetWallpaper: (args: Record<string, never>) => Promise<OkResponse>;
   getProfileStats: (args: { startMs: number }) => Promise<ProfileStatsResponse>;
   getCollection: (args: { browseId: string }) => Promise<CollectionResponse>;
+  createRoom: (args: { name: string; autoApprove?: boolean }) => Promise<RoomResponse>;
+  joinRoom: (args: { code: string; name: string }) => Promise<RoomResponse>;
+  getRoom: (args: { code: string }) => Promise<RoomResponse>;
+  updateRoomState: (args: { code: string; state: RoomState }) => Promise<RoomResponse>;
+  setRoomGuestsControl: (args: { code: string; allow: boolean }) => Promise<RoomResponse>;
+  leaveRoom: (args: { code: string }) => Promise<RoomResponse>;
+  approveJoin: (args: { code: string; guestDeviceId: string; approve: boolean }) => Promise<RoomResponse>;
+  setRoomAutoApprove: (args: { code: string; allow: boolean }) => Promise<RoomResponse>;
 }
